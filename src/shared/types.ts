@@ -1,0 +1,139 @@
+// Types shared by the main process and the screens (renderer).
+
+export interface VideoItem {
+  id: string;
+  title: string;
+  thumb: string;
+  publishedAt: string;
+  views: number;
+  privacy: string;
+}
+
+export interface VideoDetail {
+  id: string;
+  title: string;
+  description: string;
+  tags: string[];
+  categoryId: string;
+  publishedAt: string;
+  views: number;
+  likes: number;
+  comments: number;
+  thumb: string;
+  privacy: string;
+}
+
+export interface Competitor {
+  id: string;
+  title: string;
+  channel: string;
+  views: number;
+  publishedAt: string;
+  tags: string[];
+  thumb: string;
+}
+
+export interface Keyword {
+  phrase: string;
+  /** 0-100. Rough guess from YouTube autocomplete. Not real search volume. */
+  demand: number;
+  /** How many of the top videos use this phrase in title or tags. */
+  inCompetitors: number;
+}
+
+export interface SearchTerm {
+  term: string;
+  views: number;
+}
+
+export interface Research {
+  seed: string;
+  keywords: Keyword[];
+  competitors: Competitor[];
+  topTags: { tag: string; count: number }[];
+  searchTerms: SearchTerm[];
+  searchTermsNote?: string;
+}
+
+export interface Suggestions {
+  titles: { text: string; why: string }[];
+  description: string;
+  tags: string[];
+  thumbnailTexts: string[];
+  notes: string;
+  /** billing "subscription": paid by the Claude plan, costUsd is only the list-price value. */
+  usage: { inputTokens: number; outputTokens: number; costUsd: number; model: string; billing: "subscription" | "api" };
+}
+
+export interface ChannelInfo {
+  id: string;
+  title: string;
+  thumb: string;
+  subscribers: number;
+  videoCount: number;
+}
+
+export type AiProvider = "claude-code" | "api";
+
+export interface SettingsView {
+  aiProvider: AiProvider;
+  hasGoogleClient: boolean;
+  hasAnthropicKey: boolean;
+  model: string;
+  secureStorage: boolean;
+  channels: { id: string; title: string; thumb: string }[];
+  activeChannelId?: string;
+}
+
+export interface SettingsInput {
+  googleClientId?: string;
+  googleClientSecret?: string;
+  anthropicKey?: string;
+  model?: string;
+  aiProvider?: AiProvider;
+}
+
+export interface MetaChange {
+  title: string;
+  description: string;
+  tags: string[];
+}
+
+export interface HistoryEntry {
+  time: string;
+  videoId: string;
+  kind: "metadata" | "thumbnail";
+  before?: MetaChange;
+  after?: MetaChange;
+}
+
+export const MODELS: { id: string; label: string; inPerM: number; outPerM: number }[] = [
+  { id: "claude-opus-5-5", label: "Claude Opus 5.5 (best)", inPerM: 4, outPerM: 20 },
+  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5 (good, cheaper)", inPerM: 2, outPerM: 10 },
+  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5 (cheapest)", inPerM: 0.1, outPerM: 0.5 },
+];
+
+export const DEFAULT_MODEL = "claude-opus-5-5";
+
+export interface Api {
+  getVersion(): Promise<string>;
+  getSettings(): Promise<SettingsView>;
+  testClaudeCode(): Promise<{ path: string; version: string }>;
+  saveSettings(input: SettingsInput): Promise<SettingsView>;
+  addChannel(): Promise<SettingsView>;
+  removeChannel(id: string): Promise<SettingsView>;
+  switchChannel(id: string): Promise<SettingsView>;
+  cancelLogin(): Promise<void>;
+  getChannel(): Promise<ChannelInfo>;
+  listVideos(pageToken?: string): Promise<{ items: VideoItem[]; nextPageToken?: string }>;
+  getVideo(id: string): Promise<VideoDetail>;
+  research(videoId: string, seed: string): Promise<Research>;
+  suggest(videoId: string, research: Research, notes: string): Promise<Suggestions>;
+  applyMetadata(videoId: string, change: MetaChange): Promise<VideoDetail>;
+  undoLast(videoId: string): Promise<VideoDetail>;
+  history(videoId: string): Promise<HistoryEntry[]>;
+  currentThumbnail(videoId: string): Promise<string>;
+  uploadThumbnail(videoId: string, jpeg: Uint8Array): Promise<void>;
+  saveJpeg(jpeg: Uint8Array, name: string): Promise<boolean>;
+  openExternal(url: string): Promise<void>;
+}
