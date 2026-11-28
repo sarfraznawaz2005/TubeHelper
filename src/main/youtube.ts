@@ -1,7 +1,7 @@
 // YouTube Data API v3 + YouTube Analytics API calls.
 // Quota cost (of 10,000 free units per day): list = 1, search = 100, update = 50, thumbnail = 50.
 import { gfetch } from "./google";
-import type { ChannelInfo, Competitor, MetaChange, SearchTerm, VideoDetail, VideoItem } from "../shared/types";
+import type { ChannelInfo, Competitor, MetaChange, SearchTerm, VideoDetail, VideoFormat, VideoItem } from "../shared/types";
 
 const API = "https://www.googleapis.com/youtube/v3";
 
@@ -25,6 +25,7 @@ interface ApiVideo {
     defaultAudioLanguage?: string;
   };
   statistics?: { viewCount?: string; likeCount?: string; commentCount?: string };
+  contentDetails?: { duration?: string };
   status?: { privacyStatus?: string };
 }
 
@@ -65,9 +66,49 @@ export function resetChannelCache() {
 async function getVideos(ids: string[]): Promise<ApiVideo[]> {
   if (!ids.length) return [];
   const r = await gfetch<{ items?: ApiVideo[] }>(
-    `${API}/videos?part=snippet,statistics,status&id=${ids.slice(0, 50).map(encodeURIComponent).join(",")}`,
+    `${API}/videos?part=snippet,statistics,status,contentDetails&id=${ids.slice(0, 50).map(encodeURIComponent).join(",")}`,
   );
   return r.items ?? [];
+}
+
+/** ISO 8601 duration ("PT1M5S") to seconds. */
+function durationSec(iso?: string): number {
+  const m = /^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(iso ?? "");
+  if (!m) return 0;
+  return (+(m[1] ?? 0)) * 86400 + (+(m[2] ?? 0)) * 3600 + (+(m[3] ?? 0)) * 60 + (+(m[4] ?? 0));
+}
+
+/** Hashtags in a text, lower case, with "#". */
+export function hashtagsIn(text: string): string[] {
+  return [...new Set((text.match(/#[\p{L}\p{N}_]+/gu) ?? []).map((h) => h.toLowerCase()))];
+}
+
+/**
+ * Short or long video. Videos over 3 minutes are never Shorts.
+ * For shorter ones we ask YouTube: /shorts/<id> answers 200 for a Short and redirects (303) for a normal video.
+ * This check is not official. If it fails, we guess from the length.
+ */
+const formatCache = new Map<string, { format: VideoFormat; sure: boolean }>();
+
+async function detectFormat(id: string, seconds: number): Promise<{ format: VideoFormat; sure: boolean }> {
+  if (seconds > 180) return { format: "long", sure: true };
+  const hit = formatCache.get(id);
+  if (hit) return hit;
+  let out: { format: VideoFormat; sure: boolean } = { format: seconds > 0 && seconds <= 180 ? "short" : "long", sure: false };
+  try {
+    const res = await fetch(`https://www.youtube.com/shorts/${id}`, {
+      method: "HEAD",
+      redirect: "manual",
+      signal: AbortSignal.timeout(6000),
+    });
+    const loc = res.headers.get("location") ?? "";
+    if (res.status === 200) out = { format: "short", sure: true };
+    else if (res.status >= 300 && res.status < 400 && loc.includes("/watch")) out = { format: "long", sure: true };
+  } catch {
+    /* keep the guess */
+  }
+  formatCache.set(id, out);
+  return out;
 }
 
 export async function listMyVideos(pageToken?: string): Promise<{ items: VideoItem[]; nextPageToken?: string }> {
@@ -78,30 +119,50 @@ export async function listMyVideos(pageToken?: string): Promise<{ items: VideoIt
     `${API}/playlistItems?${q}`,
   );
   const ids = (r.items ?? []).map((i) => i.contentDetails.videoId);
-  const vids = await getVideos(ids);
+  const vids = (await getVideos(ids)).map(withRecentWrite);
   const byId = new Map(vids.map((v) => [v.id, v]));
-  const items: VideoItem[] = ids
-    .map((id) => byId.get(id))
-    .filter((v): v is ApiVideo => Boolean(v))
-    .map((v) => ({
-      id: v.id,
-      title: v.snippet.title,
-      thumb: thumb(v.snippet.thumbnails),
-      publishedAt: v.snippet.publishedAt,
-      views: num(v.statistics?.viewCount),
-      privacy: v.status?.privacyStatus ?? "",
-    }));
+  const found = ids.map((id) => byId.get(id)).filter((v): v is ApiVideo => Boolean(v));
+  const formats = await Promise.all(found.map((v) => detectFormat(v.id, durationSec(v.contentDetails?.duration))));
+  const items: VideoItem[] = found.map((v, i) => ({
+    id: v.id,
+    title: v.snippet.title,
+    thumb: thumb(v.snippet.thumbnails),
+    publishedAt: v.snippet.publishedAt,
+    views: num(v.statistics?.viewCount),
+    privacy: v.status?.privacyStatus ?? "",
+    format: formats[i].format,
+  }));
   return { items, nextPageToken: r.nextPageToken };
+}
+
+/**
+ * YouTube can return the OLD title/description/tags for some minutes after an update.
+ * We keep what we saved, and use it for reads in that time.
+ */
+const recentWrites = new Map<string, { snippet: ApiVideo["snippet"]; time: number }>();
+const FRESH_MS = 10 * 60_000;
+
+function withRecentWrite(v: ApiVideo): ApiVideo {
+  const w = recentWrites.get(v.id);
+  if (!w) return v;
+  if (Date.now() - w.time > FRESH_MS) {
+    recentWrites.delete(v.id);
+    return v;
+  }
+  return { ...v, snippet: { ...v.snippet, ...w.snippet, thumbnails: v.snippet.thumbnails } };
 }
 
 async function rawVideo(id: string): Promise<ApiVideo> {
   const v = (await getVideos([id]))[0];
   if (!v) throw new Error("Video not found.");
-  return v;
+  return withRecentWrite(v);
 }
 
-function toDetail(v: ApiVideo): VideoDetail {
+function toDetail(v: ApiVideo, f: { format: VideoFormat; sure: boolean }): VideoDetail {
   return {
+    durationSec: durationSec(v.contentDetails?.duration),
+    format: f.format,
+    formatSure: f.sure,
     id: v.id,
     title: v.snippet.title,
     description: v.snippet.description,
@@ -118,11 +179,12 @@ function toDetail(v: ApiVideo): VideoDetail {
 
 export async function getVideo(id: string): Promise<VideoDetail> {
   assertVideoId(id);
-  return toDetail(await rawVideo(id));
+  const v = await rawVideo(id);
+  return toDetail(v, await detectFormat(id, durationSec(v.contentDetails?.duration)));
 }
 
-/** Top videos on YouTube for a search phrase. Costs 101 quota units. */
-export async function searchCompetitors(q: string): Promise<Competitor[]> {
+/** Top videos on YouTube for a search phrase. For Shorts, only short videos (under 4 minutes). Costs 101 quota units. */
+export async function searchCompetitors(q: string, format: VideoFormat): Promise<Competitor[]> {
   const params = new URLSearchParams({
     part: "snippet",
     type: "video",
@@ -130,6 +192,7 @@ export async function searchCompetitors(q: string): Promise<Competitor[]> {
     maxResults: "15",
     order: "relevance",
   });
+  if (format === "short") params.set("videoDuration", "short");
   const r = await gfetch<{ items?: { id: { videoId: string } }[] }>(`${API}/search?${params}`);
   const vids = await getVideos((r.items ?? []).map((i) => i.id.videoId));
   return vids.map((v) => ({
@@ -139,6 +202,7 @@ export async function searchCompetitors(q: string): Promise<Competitor[]> {
     views: num(v.statistics?.viewCount),
     publishedAt: v.snippet.publishedAt,
     tags: v.snippet.tags ?? [],
+    hashtags: hashtagsIn(v.snippet.title + " " + v.snippet.description),
     thumb: thumb(v.snippet.thumbnails),
   }));
 }
@@ -197,12 +261,15 @@ export async function updateMetadata(id: string, change: MetaChange): Promise<Vi
   };
   if (v.snippet.defaultLanguage) snippet.defaultLanguage = v.snippet.defaultLanguage;
   if (v.snippet.defaultAudioLanguage) snippet.defaultAudioLanguage = v.snippet.defaultAudioLanguage;
-  await gfetch(`${API}/videos?part=snippet`, {
+  // The answer from the update has the saved snippet. Use it, not a new read (which can be old).
+  const saved = await gfetch<ApiVideo>(`${API}/videos?part=snippet`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id, snippet }),
   });
-  return getVideo(id);
+  const savedSnippet = { ...v.snippet, ...(saved?.snippet ?? {}), title: c.title, description: c.description, tags: c.tags };
+  recentWrites.set(id, { snippet: savedSnippet, time: Date.now() });
+  return toDetail({ ...v, snippet: savedSnippet }, await detectFormat(id, durationSec(v.contentDetails?.duration)));
 }
 
 export async function uploadThumbnail(id: string, jpeg: Uint8Array): Promise<void> {

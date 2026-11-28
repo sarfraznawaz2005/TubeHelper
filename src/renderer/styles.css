@@ -127,3 +127,6 @@ tr.click:hover { background: var(--panel2); }
 .pick-row { display: flex; align-items: center; gap: 4px; color: var(--text); cursor: pointer; }
 .sub { margin: 4px 0 12px 24px; }
 code { background: #111114; padding: 1px 5px; border-radius: 4px; }
+.pill.short { background: #3a1620; color: #ff9aae; }
+.fmt-row { margin: 6px 0 0; gap: 6px; }
+.fmt-row .tab { padding: 3px 10px; }

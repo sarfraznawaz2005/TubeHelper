@@ -6,6 +6,14 @@
   "description": "Free desktop helper to research and optimize YouTube titles, descriptions, tags and thumbnails for your own channels.",
   "author": "TubeHelper contributors",
   "license": "MIT",
+  "homepage": "https://github.com/sarfraznawaz2005/TubeHelper#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sarfraznawaz2005/TubeHelper.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sarfraznawaz2005/TubeHelper/issues"
+  },
   "main": "dist/main/main.js",
   "engines": {
     "node": ">=22"

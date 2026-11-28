@@ -5,29 +5,48 @@ import { z } from "zod";
 import { getAiProvider, getModel, getSecrets } from "./settings";
 import { runClaudeCode } from "./claudeCode";
 import { getVideo, tagChars } from "./youtube";
-import { MODELS, type Research, type Suggestions } from "../shared/types";
+import { MODELS, type Research, type Suggestions, type VideoFormat } from "../shared/types";
 
 const Output = z.object({
+  mainKeyword: z.string(),
   titles: z.array(z.object({ text: z.string(), why: z.string() })),
   description: z.string(),
   tags: z.array(z.string()),
+  hashtags: z.array(z.string()),
   thumbnailTexts: z.array(z.string()),
   notes: z.string(),
 });
 
-const SYSTEM = `You are a YouTube SEO expert. You improve the title, description, tags and thumbnail text of one video.
+const COMMON = `You are a YouTube SEO expert. You improve the title, description, tags, hashtags and thumbnail text of one video.
 
-You get: the current video data, the creator's notes, YouTube autocomplete phrases (what people really type, with a rough 0-100 demand score), the top videos for the main search phrase with their tags and views, and the search terms that already bring viewers to this video.
+You get: the video format (Short or long), the current video data, the creator's notes, YouTube autocomplete phrases (what people really type, with a rough 0-100 demand score), the top videos for the main search phrase with their tags and views, the hashtags those top videos use (with how many use each and their total views), and the search terms that already bring viewers to this video.
 
-Rules:
+Rules for every video:
+- mainKeyword: the one search phrase (2-5 words) that best matches what this video is really about and that people search for. Pick it from the autocomplete phrases, the search terms, or the top videos. It can differ from the given main search phrase if that phrase is too broad or does not fit the video. Use it in the title, the first sentence of the description, and the first tag.
 - Write in the same language and script as the current title. Keep the creator's style.
-- Use only facts from the current title, description and the creator's notes. Do not invent facts, numbers, names or promises.
+- Use only facts from the current title, description and the creator's notes. Do not invent facts, numbers, names, promises or timestamps.
 - No misleading clickbait. The title must match the video.
-- titles: exactly 5 different options. Each 40-70 characters (hard maximum 100). Put the strongest real search phrase near the start. Make people curious. "why": one short sentence.
-- description: up to about 2000 characters. The first 2 lines (about 150 characters) must hook the viewer and contain the main search phrase. Then a short summary with natural search phrases. Keep every link, timestamp/chapter line, and call to action from the current description. End with 3 relevant hashtags. No < or > characters.
-- tags: 10-25 tags. Start with the exact main phrase, then close variants, then broader topic tags. Prefer phrases that appear in autocomplete, the creator's search terms, or several top videos. Total length must stay under 450 characters.
+- Never use other creators', channels', scholars' or shows' names in the title, description, tags or hashtags (for example "battle of uhud <speaker name>"), and never use phrases the video does not match (for example an exam name or "movie"/"series" when it is not one). YouTube treats these as misleading metadata and spam.
+- Keep every link and call to action from the current description. No < or > characters anywhere.
+- tags: start with the exact mainKeyword, then close variants, then broader topic tags. Prefer phrases from autocomplete, the creator's search terms, or several top videos. Total length must stay under 450 characters.
+- hashtags: a separate list of 3-10 hashtags, each starting with "#", lower case, no spaces, best first. Pick hashtags that match this video and that are popular: prefer hashtags used by the top videos with the most views, and hashtag versions of the strongest search phrases. No hashtags that do not match the video.
+- The description must end with one line that holds all hashtags of the hashtags list, in the same order, and must contain no other hashtags (remove all other hashtags from the current text). YouTube shows the first 3 above the title.
+- titles: exactly 5 different options. No hashtags in titles. "why": one short sentence.
 - thumbnailTexts: exactly 3 options, each 2-5 words, big and bold. They must add to the title, not repeat it.
-- notes: 2-4 short tips for this video (for example: a better topic angle or a gap that the top videos miss).`;
+- notes: 2-4 short, practical tips for this video.`;
+
+const SHORT_RULES = `This video is a YouTube SHORT (vertical, up to 3 minutes). Most Shorts views come from the Shorts feed, so the first words matter most.
+- titles: 25-60 characters. Put the mainKeyword or the hook in the first 3-4 words. Short, clear, curious.
+- description: short. 1-3 sentences, about 100-300 characters before the hashtag line, with the mainKeyword in the first sentence. Keep links from the current description. Do not add chapters.
+- tags: 5-15 tags.
+- hashtags: "#shorts" MUST be the first hashtag. Then 2-9 more.
+- thumbnailTexts: Shorts often have no custom thumbnail in the feed; give big 1-3 word hooks that also work as on-screen text.`;
+
+const LONG_RULES = `This video is a LONG-FORM video (not a Short). Search and suggested videos matter most.
+- titles: 40-70 characters (hard maximum 100). Put the mainKeyword near the start.
+- description: about 1000-2000 characters (200+ words). The first 1-2 sentences hook the viewer and contain the mainKeyword, because YouTube shows them in search. Then a summary with natural search phrases. Keep every timestamp/chapter line exactly as it is. If there are no chapters, do not invent timestamps; mention in notes that chapters would help.
+- tags: 10-25 tags.
+- hashtags: never use #shorts.`;
 
 function priceFor(model: string) {
   return MODELS.find((m) => m.id === model) ?? MODELS[0];
@@ -43,13 +62,27 @@ function fitTags(tags: string[]): string[] {
   return out;
 }
 
-export async function suggest(videoId: string, research: Research, notes: string): Promise<Suggestions> {
+/** "#word" form, no duplicates, 3-10 items. Shorts: #shorts first. Long videos: no #shorts. */
+export function cleanHashtags(list: string[], format: VideoFormat): string[] {
+  const out: string[] = [];
+  for (const raw of list) {
+    const h = "#" + raw.replace(/^#+/, "").replace(/[^\p{L}\p{N}_]/gu, "").toLowerCase();
+    if (h.length > 1 && !out.includes(h)) out.push(h);
+  }
+  const rest = out.filter((h) => h !== "#shorts");
+  return (format === "short" ? ["#shorts", ...rest] : rest).slice(0, 10);
+}
+
+export async function suggest(videoId: string, research: Research, notes: string, formatIn?: VideoFormat): Promise<Suggestions> {
   const provider = getAiProvider();
   const model = getModel();
   const video = await getVideo(videoId);
+  const format: VideoFormat = formatIn ?? video.format;
+  const system = `${COMMON}\n\n${format === "short" ? SHORT_RULES : LONG_RULES}`;
 
   const r = research ?? ({} as Research);
   const data = {
+    format: format === "short" ? "Short" : "long-form",
     video: {
       title: video.title,
       description: video.description.slice(0, 5000),
@@ -62,21 +95,24 @@ export async function suggest(videoId: string, research: Research, notes: string
     autocomplete: (r.keywords ?? []).slice(0, 40).map((k) => ({ phrase: k.phrase, demand: k.demand, usedByTopVideos: k.inCompetitors })),
     topVideos: (r.competitors ?? []).slice(0, 15).map((c) => ({ title: c.title, channel: c.channel, views: c.views, tags: c.tags.slice(0, 20) })),
     topCompetitorTags: (r.topTags ?? []).slice(0, 40),
+    topVideoHashtags: (r.topHashtags ?? []).slice(0, 25),
     searchTermsThatBringViewers: (r.searchTerms ?? []).slice(0, 25),
   };
   const prompt = `Here is the data as JSON. Write the suggestions.\n\n${JSON.stringify(data)}`;
 
   const out =
     provider === "claude-code"
-      ? await viaClaudeCode(model, prompt)
-      : await viaApi((await getSecrets()).anthropicKey, model, prompt);
+      ? await viaClaudeCode(system, model, prompt)
+      : await viaApi(system, (await getSecrets()).anthropicKey, model, prompt);
   const parsed = out.parsed;
 
   const p = priceFor(model);
   return {
+    mainKeyword: parsed.mainKeyword.replace(/[<>]/g, "").trim().slice(0, 100),
     titles: parsed.titles.slice(0, 5).map((t) => ({ text: t.text.replace(/[<>]/g, "").slice(0, 100), why: t.why })),
     description: parsed.description.replace(/[<>]/g, ""),
     tags: fitTags(parsed.tags),
+    hashtags: cleanHashtags(parsed.hashtags, format),
     thumbnailTexts: parsed.thumbnailTexts.slice(0, 3),
     notes: parsed.notes,
     usage: {
@@ -97,9 +133,9 @@ interface AiOut {
 }
 
 /** Uses the user's Claude subscription through the local Claude Code CLI. No API key. */
-async function viaClaudeCode(model: string, prompt: string): Promise<AiOut> {
+async function viaClaudeCode(system: string, model: string, prompt: string): Promise<AiOut> {
   const r = await runClaudeCode({
-    system: SYSTEM,
+    system,
     prompt,
     schema: zodOutputFormat(Output).schema,
     model,
@@ -111,13 +147,13 @@ async function viaClaudeCode(model: string, prompt: string): Promise<AiOut> {
 }
 
 /** Uses a Claude API key (pay per use). */
-async function viaApi(key: string | undefined, model: string, prompt: string): Promise<AiOut> {
+async function viaApi(system: string, key: string | undefined, model: string, prompt: string): Promise<AiOut> {
   if (!key) throw new Error("Add your Claude API key in Settings first, or switch the AI source to Claude Code.");
   const client = new Anthropic({ apiKey: key });
   const base = {
     model,
     max_tokens: 16000,
-    system: SYSTEM,
+    system,
     messages: [{ role: "user" as const, content: prompt }],
     output_config: { effort: "medium" as const, format: zodOutputFormat(Output) },
   };

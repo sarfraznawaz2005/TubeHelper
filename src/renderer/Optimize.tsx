@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import type { HistoryEntry, MetaChange, Research, Suggestions, VideoDetail } from "../shared/types";
+import type { HistoryEntry, MetaChange, Research, Suggestions, VideoDetail, VideoFormat } from "../shared/types";
 import { api, errText, fmt } from "./api";
-import { seoChecks, tagChars } from "./seo";
+import { cleanHashtag, hashtagsIn, putHashtags, seoChecks, tagChars } from "./seo";
 import { ThumbnailEditor } from "./Thumbnail";
 
 interface Props {
@@ -25,25 +25,48 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
   const [hist, setHist] = useState<HistoryEntry[]>([]);
+  const [format, setFormat] = useState<VideoFormat>("long");
+  const [hashtags, setHashtagsState] = useState<string[]>([]);
+  const [newHash, setNewHash] = useState("");
+
+  const showVideo = (v: VideoDetail) => {
+    setVideo(v);
+    setDraft({ title: v.title, description: v.description, tags: v.tags });
+    setHashtagsState(hashtagsIn(v.description));
+  };
+
+  /** Changes the hashtag list and keeps the hashtag line at the end of the description in step. */
+  const setHashtags = (list: string[]) => {
+    const clean = [...new Set(list.map(cleanHashtag).filter(Boolean))].slice(0, 10);
+    setHashtagsState(clean);
+    setDraft((d) => ({ ...d, description: putHashtags(d.description, clean) }));
+  };
 
   const loadVideo = async () => {
     const v = await api.getVideo(videoId);
-    setVideo(v);
-    setDraft({ title: v.title, description: v.description, tags: v.tags });
+    showVideo(v);
     setHist(await api.history(videoId));
     return v;
   };
 
   useEffect(() => {
     loadVideo().then(
-      (v) => setSeed(v.tags[0] || v.title),
+      (v) => {
+        setSeed(v.tags[0] || v.title);
+        setFormat(v.format);
+      },
       (e) => setErr(errText(e)),
     );
   }, [videoId]);
 
-  const keyword = research?.seed || seed;
-  const now = useMemo(() => (video ? seoChecks(video.title, video.description, video.tags, keyword) : null), [video, keyword]);
-  const next = useMemo(() => seoChecks(draft.title, draft.description, draft.tags, keyword), [draft, keyword]);
+  // The phrase the score checks against. The AI's main phrase wins once it is there; the user can edit it.
+  const [checkWord, setCheckWord] = useState("");
+  const keyword = checkWord || research?.seed || seed;
+  const now = useMemo(
+    () => (video ? seoChecks(video.title, video.description, video.tags, keyword, format) : null),
+    [video, keyword, format],
+  );
+  const next = useMemo(() => seoChecks(draft.title, draft.description, draft.tags, keyword, format), [draft, keyword, format]);
 
   const run = async <T,>(kind: typeof busy, fn: () => Promise<T>) => {
     setBusy(kind);
@@ -59,17 +82,21 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
     }
   };
 
-  const doResearch = () => run("research", async () => setResearch(await api.research(videoId, seed)));
+  const doResearch = () => run("research", async () => setResearch(await api.research(videoId, seed, format)));
 
   const doSuggest = () =>
     run("ai", async () => {
       // Run research again if the search phrase changed since the last research.
-      const fresh = research && research.seed === seed.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 100);
-      const r = fresh ? research : await api.research(videoId, seed);
+      // Run research again if the search phrase or the format changed since the last research.
+      const fresh =
+        research && research.format === format && research.seed === seed.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 100);
+      const r = fresh ? research : await api.research(videoId, seed, format);
       setResearch(r);
-      const s = await api.suggest(videoId, r, notes);
+      const s = await api.suggest(videoId, r, notes, format);
       setSugg(s);
-      setDraft({ title: s.titles[0]?.text ?? draft.title, description: s.description, tags: s.tags });
+      if (s.mainKeyword) setCheckWord(s.mainKeyword);
+      setHashtagsState(s.hashtags);
+      setDraft({ title: s.titles[0]?.text ?? draft.title, description: putHashtags(s.description, s.hashtags), tags: s.tags });
     });
 
   const changed = video && (draft.title !== video.title || draft.description !== video.description || !sameTags(draft.tags, video.tags));
@@ -89,8 +116,9 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
     ];
     if (!confirm(lines.join("\n"))) return;
     void run("apply", async () => {
-      await api.applyMetadata(videoId, draft);
-      await loadVideo();
+      // Use the saved data that YouTube sent back. A new read right now can still show the old text.
+      showVideo(await api.applyMetadata(videoId, draft));
+      setHist(await api.history(videoId));
       setMsg("Done. YouTube is updated.");
     });
   };
@@ -98,8 +126,8 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
   const doUndo = () => {
     if (!confirm("Put back the title, description and tags from before the last change?")) return;
     void run("undo", async () => {
-      await api.undoLast(videoId);
-      await loadVideo();
+      showVideo(await api.undoLast(videoId));
+      setHist(await api.history(videoId));
       setMsg("Undo done.");
     });
   };
@@ -133,7 +161,22 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
           <h1 className="one-line">{video.title}</h1>
           <div className="muted">
             {fmt(video.views)} views · {fmt(video.likes)} likes · {fmt(video.comments)} comments ·{" "}
-            {new Date(video.publishedAt).toLocaleDateString()} · {video.privacy}
+            {new Date(video.publishedAt).toLocaleDateString()} · {video.privacy} · {mmss(video.durationSec)}
+          </div>
+          <div className="row small fmt-row">
+            <span className="muted">Format:</span>
+            {(["short", "long"] as VideoFormat[]).map((f) => (
+              <button key={f} className={format === f ? "tab on" : "tab"} onClick={() => setFormat(f)}>
+                {f === "short" ? "Short" : "Long video"}
+              </button>
+            ))}
+            <span className="muted">
+              {format === video.format
+                ? video.formatSure
+                  ? "(found by YouTube)"
+                  : "(a guess from the length; change it if wrong)"
+                : "(you changed it)"}
+            </span>
           </div>
         </div>
         <div className="tabs">
@@ -233,7 +276,20 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
                 </section>
 
                 <section className="card">
-                  <h2>Top videos for "{research.seed}"</h2>
+                  <h2>Hashtags used by top videos</h2>
+                  <p className="muted small">Sorted by the total views of the top videos that use each hashtag. Click to add.</p>
+                  <div className="chips">
+                    {research.topHashtags.map((h) => (
+                      <button key={h.tag} className="chip" onClick={() => setHashtags([...hashtags, h.tag])}>
+                        {h.tag} <b>{fmt(h.views)} views · ×{h.count}</b>
+                      </button>
+                    ))}
+                    {!research.topHashtags.length && <span className="muted">The top videos use no hashtags.</span>}
+                  </div>
+                </section>
+
+                <section className="card">
+                  <h2>Top videos for "{research.seed}"{research.format === "short" ? " (Shorts)" : ""}</h2>
                   {research.competitors.map((c) => (
                     <div key={c.id} className="comp">
                       <img src={c.thumb} alt="" />
@@ -265,6 +321,11 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
                     </div>
                   </label>
                 ))}
+                {sugg.mainKeyword && (
+                  <p className="tip">
+                    <b>Best main search phrase:</b> {sugg.mainKeyword}
+                  </p>
+                )}
                 {sugg.notes && (
                   <p className="tip">
                     <b>Tips:</b> {sugg.notes}
@@ -284,6 +345,10 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
                 <Score label="Now" value={now?.score ?? 0} />
                 <Score label="New" value={next.score} />
               </div>
+              <label>
+                Score checks this main search phrase
+                <input value={keyword} onChange={(e) => setCheckWord(e.target.value)} />
+              </label>
               <label>
                 Title <span className={titleLen > 100 ? "bad" : "muted"}>{titleLen}/100</span>
                 <input value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
@@ -321,6 +386,49 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
                 <button onClick={() => navigator.clipboard.writeText(draft.tags.join(", "))}>Copy tags</button>
               </div>
 
+              <div className="lbl">
+                Hashtags{" "}
+                <span className={hashtags.length < 3 || hashtags.length > 10 ? "bad" : "muted"}>{hashtags.length}/10 (best: 3-10)</span>
+                <span className="muted small"> · kept in step with the last line of the description · the first 3 show above the title</span>
+              </div>
+              <div className="chips">
+                {hashtags.map((h) => (
+                  <span key={h} className="chip on">
+                    {h}
+                    <button className="x" title="Remove" onClick={() => setHashtags(hashtags.filter((x) => x !== h))}>
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+              {format === "short" && !hashtags.includes("#shorts") && (
+                <div className="row">
+                  <span className="bad small">Shorts need #shorts.</span>
+                  <button onClick={() => setHashtags(["#shorts", ...hashtags])}>Add #shorts</button>
+                </div>
+              )}
+              {format === "long" && hashtags.includes("#shorts") && (
+                <div className="row">
+                  <span className="bad small">#shorts does not belong on a long video.</span>
+                  <button onClick={() => setHashtags(hashtags.filter((h) => h !== "#shorts"))}>Remove #shorts</button>
+                </div>
+              )}
+              <div className="row">
+                <input
+                  className="grow"
+                  placeholder="Add a hashtag and press Enter"
+                  value={newHash}
+                  onChange={(e) => setNewHash(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      setHashtags([...hashtags, newHash]);
+                      setNewHash("");
+                    }
+                  }}
+                />
+                <button onClick={() => navigator.clipboard.writeText(hashtags.join(" "))}>Copy hashtags</button>
+              </div>
+
               <ul className="checks">
                 {next.checks.map((c) => (
                   <li key={c.text} className={c.ok ? "good" : "bad"}>
@@ -347,6 +455,13 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
       )}
     </div>
   );
+}
+
+function mmss(sec: number) {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = String(sec % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
 
 function Score({ label, value }: { label: string; value: number }) {

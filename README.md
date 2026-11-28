@@ -19,6 +19,8 @@
   - The search terms that already bring viewers to your video (YouTube Analytics).
   - The top 15 videos for your topic, with their views and public tags.
 - **AI suggestions (Claude).** Uses your Claude subscription through Claude Code, or an API key. You get 5 title ideas, a full description, 10–25 tags and 3 thumbnail text ideas, based on the research above.
+- **Shorts and long videos.** The app finds out whether a video is a Short, and you can change it. Shorts and long videos get different rules: title length, description length, chapters, tags, and **#shorts** always first on Shorts.
+- **Hashtags.** A separate list of 3–10 hashtags, ranked by how much the top videos that use them are watched. The list is kept in step with the last line of the description.
 - **SEO checklist.** A simple 0–100 score for the current text and your new text.
 - **Safe changes.** The app asks before it changes YouTube. It keeps the old title, description and tags, so **Undo last change** can put them back.
 - **Thumbnail editor.** Use a frame from your video file, an image, or the current thumbnail. Add big outlined text. Save as JPG or upload to YouTube.
@@ -36,7 +38,7 @@
 ## Quick start
 
 ```bat
-git clone <your-repo-url> TubeHelper
+git clone https://github.com/sarfraznawaz2005/TubeHelper.git
 cd TubeHelper
 run.bat
 ```

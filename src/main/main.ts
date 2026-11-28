@@ -98,13 +98,14 @@ function registerIpc() {
     yt.listMyVideos(typeof pageToken === "string" ? pageToken : undefined),
   );
   handle("video:get", (id: string) => yt.getVideo(id));
-  handle("video:research", (id: string, seed: string) => {
+  const fmt = (f: unknown) => (f === "short" || f === "long" ? f : undefined);
+  handle("video:research", (id: string, seed: string, format: unknown) => {
     yt.assertVideoId(id);
-    return research(id, typeof seed === "string" ? seed : "");
+    return research(id, typeof seed === "string" ? seed : "", fmt(format));
   });
-  handle("video:suggest", (id: string, r, notes: string) => {
+  handle("video:suggest", (id: string, r, notes: string, format: unknown) => {
     yt.assertVideoId(id);
-    return suggest(id, r, notes);
+    return suggest(id, r, notes, fmt(format));
   });
 
   handle("video:apply", async (id: string, change: MetaChange) => {

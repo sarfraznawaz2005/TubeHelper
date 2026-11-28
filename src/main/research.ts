@@ -1,6 +1,6 @@
 // Keyword research: YouTube autocomplete + top competitor videos + the video's own search terms.
 import { searchCompetitors, searchTerms, getVideo } from "./youtube";
-import type { Keyword, Research } from "../shared/types";
+import type { Keyword, Research, VideoFormat } from "../shared/types";
 
 /** YouTube search box suggestions. This source is not official; Google can change it. */
 async function autocomplete(q: string, lang: string): Promise<string[]> {
@@ -39,8 +39,9 @@ function guessLang(text: string): string {
   return "en";
 }
 
-export async function research(videoId: string, seedIn: string): Promise<Research> {
+export async function research(videoId: string, seedIn: string, formatIn?: VideoFormat): Promise<Research> {
   const video = await getVideo(videoId);
+  const format: VideoFormat = formatIn === "short" || formatIn === "long" ? formatIn : video.format;
   const seed = norm(typeof seedIn === "string" && seedIn.trim() ? seedIn : video.title).slice(0, 100);
   const lang = guessLang(seed + " " + video.title);
 
@@ -58,7 +59,7 @@ export async function research(videoId: string, seedIn: string): Promise<Researc
 
   // 2) Competitors and their tags. 3) Own search terms. Run both at the same time.
   const [competitors, terms] = await Promise.all([
-    searchCompetitors(seed),
+    searchCompetitors(seed, format),
     searchTerms(videoId, video.publishedAt).then(
       (t) => ({ ok: true as const, t }),
       (e: Error) => ({ ok: false as const, e }),
@@ -75,6 +76,21 @@ export async function research(videoId: string, seedIn: string): Promise<Researc
     .sort((a, b) => b[1] - a[1])
     .slice(0, 50)
     .map(([tag, count]) => ({ tag, count }));
+
+  // Hashtags of the top videos, ranked by the total views of the videos that use them.
+  const hashMap = new Map<string, { count: number; views: number }>();
+  for (const c of others) {
+    for (const h of c.hashtags) {
+      const e = hashMap.get(h) ?? { count: 0, views: 0 };
+      e.count += 1;
+      e.views += c.views;
+      hashMap.set(h, e);
+    }
+  }
+  const topHashtags = [...hashMap]
+    .map(([tag, e]) => ({ tag, ...e }))
+    .sort((a, b) => b.views - a.views || b.count - a.count)
+    .slice(0, 30);
 
   const max = Math.max(1, ...demand.values());
   const keywords: Keyword[] = [...demand]
@@ -93,6 +109,8 @@ export async function research(videoId: string, seedIn: string): Promise<Researc
     keywords,
     competitors: others,
     topTags,
+    topHashtags,
+    format,
     searchTerms: terms.ok ? terms.t : [],
     searchTermsNote: terms.ok
       ? terms.t.length

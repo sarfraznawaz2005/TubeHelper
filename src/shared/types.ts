@@ -1,6 +1,9 @@
 // Types shared by the main process and the screens (renderer).
 
+export type VideoFormat = "short" | "long";
+
 export interface VideoItem {
+  format: VideoFormat;
   id: string;
   title: string;
   thumb: string;
@@ -10,6 +13,10 @@ export interface VideoItem {
 }
 
 export interface VideoDetail {
+  durationSec: number;
+  format: VideoFormat;
+  /** true: YouTube said so. false: a guess from the length. */
+  formatSure: boolean;
   id: string;
   title: string;
   description: string;
@@ -30,6 +37,7 @@ export interface Competitor {
   views: number;
   publishedAt: string;
   tags: string[];
+  hashtags: string[];
   thumb: string;
 }
 
@@ -51,14 +59,21 @@ export interface Research {
   keywords: Keyword[];
   competitors: Competitor[];
   topTags: { tag: string; count: number }[];
+  /** Hashtags in the top videos: how many use it, and their total views. */
+  topHashtags: { tag: string; count: number; views: number }[];
+  format: VideoFormat;
   searchTerms: SearchTerm[];
   searchTermsNote?: string;
 }
 
 export interface Suggestions {
+  /** The best main search phrase for this video, picked by the AI from the research data. */
+  mainKeyword: string;
   titles: { text: string; why: string }[];
   description: string;
   tags: string[];
+  /** 3-10 hashtags with "#", best first. Shorts always include #shorts. */
+  hashtags: string[];
   thumbnailTexts: string[];
   notes: string;
   /** billing "subscription": paid by the Claude plan, costUsd is only the list-price value. */
@@ -127,8 +142,8 @@ export interface Api {
   getChannel(): Promise<ChannelInfo>;
   listVideos(pageToken?: string): Promise<{ items: VideoItem[]; nextPageToken?: string }>;
   getVideo(id: string): Promise<VideoDetail>;
-  research(videoId: string, seed: string): Promise<Research>;
-  suggest(videoId: string, research: Research, notes: string): Promise<Suggestions>;
+  research(videoId: string, seed: string, format: VideoFormat): Promise<Research>;
+  suggest(videoId: string, research: Research, notes: string, format: VideoFormat): Promise<Suggestions>;
   applyMetadata(videoId: string, change: MetaChange): Promise<VideoDetail>;
   undoLast(videoId: string): Promise<VideoDetail>;
   history(videoId: string): Promise<HistoryEntry[]>;

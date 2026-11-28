@@ -56,6 +56,7 @@ export function Videos({ onOpen }: { onOpen: (id: string) => void }) {
             <div className="vtitle">{v.title}</div>
             <div className="muted small">
               {fmt(v.views)} views · {new Date(v.publishedAt).toLocaleDateString()}
+              {v.format === "short" && <span className="pill short">Short</span>}
               {v.privacy !== "public" && <span className="pill">{v.privacy}</span>}
             </div>
           </button>
