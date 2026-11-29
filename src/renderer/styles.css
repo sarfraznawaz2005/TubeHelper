@@ -130,3 +130,11 @@ code { background: #111114; padding: 1px 5px; border-radius: 4px; }
 .pill.short { background: #3a1620; color: #ff9aae; }
 .fmt-row { margin: 6px 0 0; gap: 6px; }
 .fmt-row .tab { padding: 3px 10px; }
+
+/* "Please wait" box. The cover blocks clicks at once; the box shows after a short time. */
+.wait-cover { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; cursor: progress; }
+.wait-cover.on { background: rgba(0, 0, 0, 0.55); }
+.wait-box { display: flex; align-items: center; gap: 14px; min-width: 300px; max-width: 520px; padding: 18px 22px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5); cursor: default; }
+.wait-box > div:nth-child(2) { flex: 1; }
+.spinner { width: 26px; height: 26px; flex: none; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--accent); animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }

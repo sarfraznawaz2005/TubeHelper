@@ -3,6 +3,7 @@ import type { HistoryEntry, MetaChange, Research, Suggestions, VideoDetail, Vide
 import { api, errText, fmt } from "./api";
 import { cleanHashtag, hashtagsIn, putHashtags, seoChecks, tagChars } from "./seo";
 import { ThumbnailEditor } from "./Thumbnail";
+import { withWait } from "./wait";
 
 interface Props {
   videoId: string;
@@ -19,8 +20,6 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
   // "busy": the AI is picking the phrase. "ai": the AI picked it. "failed": the AI could not pick it.
   const [seedState, setSeedState] = useState<"" | "busy" | "ai" | "failed">("");
   const seedTouched = useRef(false);
-  // What the AI button is doing now, shown on the button.
-  const [step, setStep] = useState("");
   // The running AI phrase pick, so the AI button can wait for it.
   const seedJob = useRef<Promise<string> | null>(null);
   const [notes, setNotes] = useState("");
@@ -113,12 +112,12 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
   const doResearch = () => run("research", async () => setResearch(await api.research(videoId, seed, format)));
 
   const doSuggest = () =>
-    run("ai", async () => {
+    run("ai", () => withWait("Round 1: research and write", async (setStep) => {
       // If the AI is still picking the search phrase, wait for it. The user's own text always wins.
       let phrase = seed;
       try {
         if (seedJob.current && !seedTouched.current) {
-          setStep("AI is picking a search phrase...");
+          setStep("Round 1: pick the search phrase");
           const p = await seedJob.current;
           if (p && !seedTouched.current) phrase = p;
         }
@@ -126,22 +125,22 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
         const norm = (x: string) => x.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 100);
         // Run research again if the search phrase or the format changed since the last research.
         const fresh = research && research.format === format && research.seed === norm(phrase);
-        setStep("Researching keywords...");
+        setStep("Round 1: research keywords");
         let r = fresh ? research : await api.research(videoId, phrase, format);
         setResearch(r);
-        setStep("AI is writing...");
+        setStep("Round 1: write with AI");
         let s = await api.suggest(videoId, r, notes, format);
         // The AI can find a better main phrase than the one we researched.
         // Then research that phrase too and write again, so all the data matches the best phrase. One extra round only.
         if (s.mainKeyword && norm(s.mainKeyword) !== r.seed) {
           const first = s.usage;
-          setStep(`Researching the better phrase "${s.mainKeyword}"...`);
+          setStep(`Round 2: research the better phrase "${s.mainKeyword}"`);
           r = await api.research(videoId, s.mainKeyword, format);
           setResearch(r);
           // Show the phrase that was really researched. A second click then uses the same data.
           setSeed(s.mainKeyword);
           setSeedState("ai");
-          setStep("AI is writing again...");
+          setStep("Round 2: write again with AI");
           s = await api.suggest(videoId, r, notes, format);
           s = {
             ...s,
@@ -158,9 +157,9 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
         setHashtagsState(s.hashtags);
         setDraft({ title: s.titles[0]?.text ?? draft.title, description: putHashtags(s.description, s.hashtags), tags: s.tags });
       } finally {
-        setStep("");
+        seedJob.current = null;
       }
-    });
+    }));
 
   const changed = video && (draft.title !== video.title || draft.description !== video.description || !sameTags(draft.tags, video.tags));
 
@@ -286,7 +285,7 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
                   {busy === "research" ? "Researching..." : "Research keywords"}
                 </button>
                 <button className="primary" onClick={() => void doSuggest()} disabled={!!busy || !seed.trim() || !hasAi}>
-                  {busy === "ai" ? step || "AI is writing..." : "Write suggestions with AI"}
+                  {busy === "ai" ? "AI is working..." : "Write suggestions with AI"}
                 </button>
               </div>
               <p className="muted small">

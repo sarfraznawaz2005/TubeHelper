@@ -4,6 +4,7 @@ import { api, errText } from "./api";
 import { Settings } from "./Settings";
 import { Videos } from "./Videos";
 import { Optimize } from "./Optimize";
+import { WaitOverlay } from "./wait";
 
 type Page = { name: "videos" } | { name: "settings" } | { name: "optimize"; videoId: string };
 
@@ -62,7 +63,13 @@ export function App() {
     }
   };
 
-  if (!settings) return <div className="center">{error || "Loading..."}</div>;
+  if (!settings)
+    return (
+      <>
+        <div className="center">{error || "Loading..."}</div>
+        <WaitOverlay />
+      </>
+    );
 
   const active = settings.channels.find((c) => c.id === settings.activeChannelId);
 
@@ -102,12 +109,6 @@ export function App() {
         )}
       </header>
 
-      {busy && (
-        <div className="banner row">
-          <span className="grow">Waiting for Google login in your browser...</span>
-          <button onClick={() => void api.cancelLogin()}>Cancel</button>
-        </div>
-      )}
       {error && (
         <div className="banner error" onClick={() => setError("")}>
           {error}
@@ -126,6 +127,7 @@ export function App() {
           <Optimize videoId={page.videoId} hasAi={settings.aiProvider === "claude-code" || settings.hasAnthropicKey} onBack={() => setPage({ name: "videos" })} />
         )}
       </main>
+      <WaitOverlay />
     </div>
   );
 }
