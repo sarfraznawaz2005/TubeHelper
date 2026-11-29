@@ -49,7 +49,11 @@ function createWindow() {
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (e) => e.preventDefault());
-  win.once("ready-to-show", () => win?.show());
+  // Always open maximized. The width/height above is the size when the user restores the window.
+  win.once("ready-to-show", () => {
+    win?.maximize();
+    win?.show();
+  });
   win.on("closed", () => (win = null));
   if (devUrl) void win.loadURL(devUrl);
   else void win.loadFile(rendererIndex);
