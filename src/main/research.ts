@@ -1,6 +1,7 @@
 // Keyword research: YouTube autocomplete + top competitor videos + the video's own search terms.
-import { searchCompetitors, searchTerms, getVideo } from "./youtube";
+import { searchCompetitors, searchTerms, getVideo, getChannel } from "./youtube";
 import type { Keyword, Research, VideoFormat } from "../shared/types";
+import { competitionOf } from "./competition";
 
 /** YouTube search box suggestions. This source is not official; Google can change it. */
 async function autocomplete(q: string, lang: string): Promise<string[]> {
@@ -57,13 +58,14 @@ export async function research(videoId: string, seedIn: string, formatIn?: Video
     });
   });
 
-  // 2) Competitors and their tags. 3) Own search terms. Run both at the same time.
-  const [competitors, terms] = await Promise.all([
+  // 2) Competitors and their tags. 3) Own search terms. 4) Own channel size. Run all at the same time.
+  const [competitors, terms, me] = await Promise.all([
     searchCompetitors(seed, format),
     searchTerms(videoId, video.publishedAt).then(
       (t) => ({ ok: true as const, t }),
       (e: Error) => ({ ok: false as const, e }),
     ),
+    getChannel().catch(() => null),
   ]);
   const others = competitors.filter((c) => c.id !== videoId);
 
@@ -111,6 +113,7 @@ export async function research(videoId: string, seedIn: string, formatIn?: Video
     topTags,
     topHashtags,
     format,
+    competition: me ? competitionOf(others, me.subscribers) : undefined,
     searchTerms: terms.ok ? terms.t : [],
     searchTermsNote: terms.ok
       ? terms.t.length

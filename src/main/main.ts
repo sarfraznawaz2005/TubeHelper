@@ -7,6 +7,7 @@ import * as yt from "./youtube";
 import * as history from "./history";
 import { research } from "./research";
 import { guessSeed, suggest } from "./ai";
+import * as ranks from "./ranks";
 import { claudeVersion } from "./claudeCode";
 import type { MetaChange } from "../shared/types";
 
@@ -111,9 +112,9 @@ function registerIpc() {
     yt.assertVideoId(id);
     return guessSeed(id);
   });
-  handle("video:suggest", (id: string, r, notes: string, format: unknown) => {
+  handle("video:suggest", (id: string, r, notes: string, format: unknown, keepPhrase: unknown) => {
     yt.assertVideoId(id);
-    return suggest(id, r, notes, fmt(format));
+    return suggest(id, r, notes, fmt(format), keepPhrase === true);
   });
 
   handle("video:apply", async (id: string, change: MetaChange) => {
@@ -141,6 +142,15 @@ function registerIpc() {
     return updated;
   });
   handle("history:summary", () => history.summary());
+  handle("ranks:get", (id: string) => {
+    yt.assertVideoId(id);
+    return ranks.forVideo(id);
+  });
+  handle("ranks:check", (id: string, phrases: unknown) => {
+    yt.assertVideoId(id);
+    const list = Array.isArray(phrases) ? phrases.filter((p): p is string => typeof p === "string").map((p) => p.slice(0, 100)) : [];
+    return ranks.checkRanks(id, list);
+  });
   handle("video:history", (id: string) => {
     yt.assertVideoId(id);
     return history.forVideo(id);

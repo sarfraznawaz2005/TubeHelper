@@ -29,6 +29,9 @@ const WAIT_TEXT: Record<keyof Api, string | null> = {
   undoLast: "Undoing the last change on YouTube...",
   history: "Loading the change history...",
   optimized: null,
+  // Rank checks run in the background, so they do not block the screen.
+  ranks: null,
+  checkRanks: null,
   currentThumbnail: "Loading the thumbnail...",
   uploadThumbnail: "Uploading the thumbnail to YouTube...",
 };

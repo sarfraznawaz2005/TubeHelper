@@ -34,11 +34,34 @@ export interface Competitor {
   id: string;
   title: string;
   channel: string;
+  channelId: string;
+  /** Subscribers of the channel. null: hidden or not known. */
+  channelSubs: number | null;
   views: number;
   publishedAt: string;
   tags: string[];
   hashtags: string[];
   thumb: string;
+}
+
+/**
+ * A rough guess: can this channel rank for the researched phrase?
+ * Based on how big the channels of the top videos are, compared with this channel.
+ */
+export interface Competition {
+  yourSubs: number;
+  /** Channels up to this size count as "small, like you". */
+  smallLimit: number;
+  /** Top videos from small channels (known size only). */
+  smallChannels: number;
+  /** Top videos with few views or from the last 90 days. */
+  weakOrNew: number;
+  /** Top videos with a known channel size. */
+  known: number;
+  total: number;
+  medianSubs: number | null;
+  medianViews: number;
+  level: "good" | "hard" | "very hard";
 }
 
 export interface Keyword {
@@ -64,6 +87,8 @@ export interface Research {
   format: VideoFormat;
   searchTerms: SearchTerm[];
   searchTermsNote?: string;
+  /** Can this channel rank for the seed? Missing if the channel size could not be read. */
+  competition?: Competition;
 }
 
 export interface Suggestions {
@@ -114,6 +139,21 @@ export interface MetaChange {
   tags: string[];
 }
 
+/** Where the video shows in YouTube search for one phrase. rank null: not on the first page (or failed). */
+export interface RankRow {
+  phrase: string;
+  rank: number | null;
+  /** How many videos were on the page. */
+  of: number;
+  failed?: boolean;
+}
+
+export interface RankSnapshot {
+  videoId: string;
+  time: string;
+  rows: RankRow[];
+}
+
 /** When this app last changed a video. ISO times. */
 export interface OptimizedInfo {
   text?: string;
@@ -151,10 +191,15 @@ export interface Api {
   research(videoId: string, seed: string, format: VideoFormat): Promise<Research>;
   /** AI pick of a short search phrase for the video. */
   guessSeed(videoId: string): Promise<string>;
-  suggest(videoId: string, research: Research, notes: string, format: VideoFormat): Promise<Suggestions>;
+  /** keepPhrase: the AI must keep the researched phrase as the main keyword (round 2). */
+  suggest(videoId: string, research: Research, notes: string, format: VideoFormat, keepPhrase?: boolean): Promise<Suggestions>;
   applyMetadata(videoId: string, change: MetaChange): Promise<VideoDetail>;
   undoLast(videoId: string): Promise<VideoDetail>;
   history(videoId: string): Promise<HistoryEntry[]>;
+  /** Saved rank checks for a video, newest first. */
+  ranks(videoId: string): Promise<RankSnapshot[]>;
+  /** Checks where the video ranks in YouTube search for these phrases, and saves the result. */
+  checkRanks(videoId: string, phrases: string[]): Promise<RankSnapshot>;
   /** Videos changed with this app, by video id. */
   optimized(): Promise<Record<string, OptimizedInfo>>;
   currentThumbnail(videoId: string): Promise<string>;

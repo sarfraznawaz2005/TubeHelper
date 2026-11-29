@@ -19,6 +19,7 @@ interface ApiVideo {
     tags?: string[];
     categoryId: string;
     publishedAt: string;
+    channelId: string;
     channelTitle: string;
     thumbnails: Thumbs;
     defaultLanguage?: string;
@@ -183,7 +184,22 @@ export async function getVideo(id: string): Promise<VideoDetail> {
   return toDetail(v, await detectFormat(id, durationSec(v.contentDetails?.duration)));
 }
 
-/** Top videos on YouTube for a search phrase. For Shorts, only short videos (under 4 minutes). Costs 101 quota units. */
+/** Subscriber count for each channel id. null = the channel hides it. Costs 1 quota unit for up to 50 channels. */
+async function channelSubscribers(ids: string[]): Promise<Map<string, number | null>> {
+  const unique = [...new Set(ids.filter(Boolean))].slice(0, 50);
+  const out = new Map<string, number | null>();
+  if (!unique.length) return out;
+  const r = await gfetch<{
+    items?: { id: string; statistics?: { subscriberCount?: string; hiddenSubscriberCount?: boolean } }[];
+  }>(`${API}/channels?part=statistics&id=${unique.map(encodeURIComponent).join(",")}`);
+  for (const c of r.items ?? []) {
+    const s = c.statistics;
+    out.set(c.id, !s || s.hiddenSubscriberCount || s.subscriberCount === undefined ? null : num(s.subscriberCount));
+  }
+  return out;
+}
+
+/** Top videos on YouTube for a search phrase, with their channel sizes. For Shorts, only short videos. Costs 102 quota units. */
 export async function searchCompetitors(q: string, format: VideoFormat): Promise<Competitor[]> {
   const params = new URLSearchParams({
     part: "snippet",
@@ -195,10 +211,13 @@ export async function searchCompetitors(q: string, format: VideoFormat): Promise
   if (format === "short") params.set("videoDuration", "short");
   const r = await gfetch<{ items?: { id: { videoId: string } }[] }>(`${API}/search?${params}`);
   const vids = await getVideos((r.items ?? []).map((i) => i.id.videoId));
+  const subs = await channelSubscribers(vids.map((v) => v.snippet.channelId)).catch(() => new Map<string, number | null>());
   return vids.map((v) => ({
     id: v.id,
     title: v.snippet.title,
     channel: v.snippet.channelTitle,
+    channelId: v.snippet.channelId,
+    channelSubs: subs.get(v.snippet.channelId) ?? null,
     views: num(v.statistics?.viewCount),
     publishedAt: v.snippet.publishedAt,
     tags: v.snippet.tags ?? [],

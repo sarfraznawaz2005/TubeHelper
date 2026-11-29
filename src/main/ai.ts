@@ -22,13 +22,15 @@ const COMMON = `You are a YouTube SEO expert. You improve the title, description
 You get: the video format (Short or long), the current video data, the creator's notes, YouTube autocomplete phrases (what people really type, with a rough 0-100 demand score), the top videos for the main search phrase with their tags and views, the hashtags those top videos use (with how many use each and their total views), and the search terms that already bring viewers to this video.
 
 Rules for every video:
-- mainKeyword: the one search phrase (2-5 words) that best matches what this video is really about and that people search for. Pick it from the autocomplete phrases, the search terms, or the top videos. It can differ from the given main search phrase if that phrase is too broad or does not fit the video. Use it in the title, the first sentence of the description, and the first tag.
+- mainKeyword: the one search phrase (2-5 words) that best matches what this video is really about and that people search for. Prefer a specific phrase or question a viewer types (for example "how do trees share food") over a broad topic word. Pick it from the autocomplete phrases, the search terms, or the top videos. It can differ from the given main search phrase if that phrase is too broad or does not fit the video. Use it in the title, the first sentence of the description, and the first tag.
+- Pick a mainKeyword this channel can rank for. Look at competitionForMainSearchPhrase (it is for the given main search phrase) and at channelSubscribers of the top videos. If the level is "very hard" or "hard", big channels own that phrase: choose a more specific, longer phrase (3-5 words) from the autocomplete phrases that still matches this video and that few top videos use (low usedByTopVideos). If the level is "good", keep the phrase if it fits the video. Never pick a phrase only because it is easy; it must match what the video is about.
+- If keepMainSearchPhrase is true, the phrase was already chosen and researched: mainKeyword MUST be exactly mainSearchPhrase. Do not pick another one.
 - Write in the same language and script as the current title. Keep the creator's style.
 - Use only facts from the current title, description and the creator's notes. Do not invent facts, numbers, names, promises or timestamps.
 - No misleading clickbait. The title must match the video.
 - Never use other creators', channels', scholars' or shows' names in the title, description, tags or hashtags (for example "battle of uhud <speaker name>"), and never use phrases the video does not match (for example an exam name or "movie"/"series" when it is not one). YouTube treats these as misleading metadata and spam.
 - Keep every link and call to action from the current description. No < or > characters anywhere.
-- tags: start with the exact mainKeyword, then close variants, then broader topic tags. Prefer phrases from autocomplete, the creator's search terms, or several top videos. Total length must stay under 450 characters.
+- tags: start with the exact mainKeyword, then close variants, then specific phrases people really type (2-5 words), such as questions the video answers ("can trees talk to each other", "how do trees share food"). Prefer phrases from autocomplete, the creator's search terms, or several top videos. At most 2 one-word tags. No vague one-word tags like "film", "animated", "animation", "video", "trees": a small channel can never rank for them. Total length must stay under 450 characters.
 - hashtags: a separate list of 3-10 hashtags, each starting with "#", lower case, no spaces, best first. Pick hashtags that match this video and that are popular: prefer hashtags used by the top videos with the most views, and hashtag versions of the strongest search phrases. No hashtags that do not match the video.
 - The description must end with one line that holds all hashtags of the hashtags list, in the same order, and must contain no other hashtags (remove all other hashtags from the current text). YouTube shows the first 3 above the title.
 - titles: exactly 5 different options. No hashtags in titles. "why": one short sentence.
@@ -73,7 +75,14 @@ export function cleanHashtags(list: string[], format: VideoFormat): string[] {
   return (format === "short" ? ["#shorts", ...rest] : rest).slice(0, 10);
 }
 
-export async function suggest(videoId: string, research: Research, notes: string, formatIn?: VideoFormat): Promise<Suggestions> {
+/** keepPhrase: round 2. The phrase is already researched, so the AI must keep it as mainKeyword. */
+export async function suggest(
+  videoId: string,
+  research: Research,
+  notes: string,
+  formatIn?: VideoFormat,
+  keepPhrase = false,
+): Promise<Suggestions> {
   const provider = getAiProvider();
   const model = getModel();
   const video = await getVideo(videoId);
@@ -92,8 +101,26 @@ export async function suggest(videoId: string, research: Research, notes: string
     },
     creatorNotes: typeof notes === "string" ? notes.slice(0, 3000) : "",
     mainSearchPhrase: String(r.seed ?? "").slice(0, 100),
+    keepMainSearchPhrase: keepPhrase,
     autocomplete: (r.keywords ?? []).slice(0, 40).map((k) => ({ phrase: k.phrase, demand: k.demand, usedByTopVideos: k.inCompetitors })),
-    topVideos: (r.competitors ?? []).slice(0, 15).map((c) => ({ title: c.title, channel: c.channel, views: c.views, tags: c.tags.slice(0, 20) })),
+    topVideos: (r.competitors ?? []).slice(0, 15).map((c) => ({
+      title: c.title,
+      channel: c.channel,
+      channelSubscribers: c.channelSubs ?? "hidden",
+      views: c.views,
+      publishedAt: c.publishedAt.slice(0, 10),
+      tags: c.tags.slice(0, 20),
+    })),
+    competitionForMainSearchPhrase: r.competition
+      ? {
+          level: r.competition.level,
+          yourChannelSubscribers: r.competition.yourSubs,
+          topVideosFromSmallChannels: `${r.competition.smallChannels} of ${r.competition.known} (small = up to ${r.competition.smallLimit} subscribers)`,
+          topVideosWithFewViewsOrNew: `${r.competition.weakOrNew} of ${r.competition.total}`,
+          medianChannelSubscribers: r.competition.medianSubs,
+          medianViews: r.competition.medianViews,
+        }
+      : "unknown",
     topCompetitorTags: (r.topTags ?? []).slice(0, 40),
     topVideoHashtags: (r.topHashtags ?? []).slice(0, 25),
     searchTermsThatBringViewers: (r.searchTerms ?? []).slice(0, 25),
@@ -108,7 +135,7 @@ export async function suggest(videoId: string, research: Research, notes: string
 
   const p = priceFor(model);
   return {
-    mainKeyword: parsed.mainKeyword.replace(/[<>]/g, "").trim().slice(0, 100),
+    mainKeyword: (keepPhrase && r.seed ? r.seed : parsed.mainKeyword).replace(/[<>]/g, "").trim().slice(0, 100),
     titles: parsed.titles.slice(0, 5).map((t) => ({ text: t.text.replace(/[<>]/g, "").slice(0, 100), why: t.why })),
     description: parsed.description.replace(/[<>]/g, ""),
     tags: fitTags(parsed.tags),
@@ -128,8 +155,9 @@ export async function suggest(videoId: string, research: Research, notes: string
 const SeedOut = z.object({ phrase: z.string() });
 
 const SEED_SYSTEM = `You pick the main YouTube search phrase for one video.
-Return "phrase": the 2-4 words a viewer most likely types into the YouTube search box to find this video.
+Return "phrase": the 2-5 words a viewer most likely types into the YouTube search box to find this video.
 - Use the title, description and tags. Pick what the video is really about, not the whole title.
+- Specific, not broad: "how trees share food" is good, "trees" or "nature facts" is too broad for a small channel to rank.
 - Prefer common, popular wording over rare wording.
 - Same language and script as the title. Lower case.
 - No channel, creator or show names. No hashtags, quotes or emojis.`;
