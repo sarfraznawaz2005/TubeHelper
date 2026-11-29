@@ -26,6 +26,7 @@ const api: Api = {
   applyMetadata: (id, change) => call("video:apply", id, change),
   undoLast: (id) => call("video:undo", id),
   history: (id) => call("video:history", id),
+  optimized: () => call("history:summary"),
   currentThumbnail: (id) => call("thumb:current", id),
   uploadThumbnail: (id, jpeg) => call("thumb:upload", id, jpeg),
   saveJpeg: (jpeg, name) => call("file:saveJpeg", jpeg, name),

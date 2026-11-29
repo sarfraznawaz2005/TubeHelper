@@ -140,6 +140,7 @@ function registerIpc() {
     history.remove(last);
     return updated;
   });
+  handle("history:summary", () => history.summary());
   handle("video:history", (id: string) => {
     yt.assertVideoId(id);
     return history.forVideo(id);

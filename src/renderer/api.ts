@@ -28,6 +28,7 @@ const WAIT_TEXT: Record<keyof Api, string | null> = {
   applyMetadata: "Updating the video on YouTube...",
   undoLast: "Undoing the last change on YouTube...",
   history: "Loading the change history...",
+  optimized: null,
   currentThumbnail: "Loading the thumbnail...",
   uploadThumbnail: "Uploading the thumbnail to YouTube...",
 };

@@ -114,6 +114,12 @@ export interface MetaChange {
   tags: string[];
 }
 
+/** When this app last changed a video. ISO times. */
+export interface OptimizedInfo {
+  text?: string;
+  thumb?: string;
+}
+
 export interface HistoryEntry {
   time: string;
   videoId: string;
@@ -149,6 +155,8 @@ export interface Api {
   applyMetadata(videoId: string, change: MetaChange): Promise<VideoDetail>;
   undoLast(videoId: string): Promise<VideoDetail>;
   history(videoId: string): Promise<HistoryEntry[]>;
+  /** Videos changed with this app, by video id. */
+  optimized(): Promise<Record<string, OptimizedInfo>>;
   currentThumbnail(videoId: string): Promise<string>;
   uploadThumbnail(videoId: string, jpeg: Uint8Array): Promise<void>;
   saveJpeg(jpeg: Uint8Array, name: string): Promise<boolean>;
