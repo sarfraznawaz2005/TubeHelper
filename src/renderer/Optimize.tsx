@@ -179,6 +179,8 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
             </span>
           </div>
         </div>
+        <Score label="Now" value={now?.score ?? 0} />
+        <Score label="New" value={next.score} />
         <div className="tabs">
           <button className={tab === "text" ? "tab on" : "tab"} onClick={() => setTab("text")}>
             Title, description, tags
@@ -190,7 +192,6 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
       </div>
 
       {err && <div className="banner error">{err}</div>}
-      {msg && <div className="banner good-bg">{msg}</div>}
 
       {tab === "thumb" && <ThumbnailEditor video={video} ideas={sugg?.thumbnailTexts ?? []} />}
 
@@ -449,6 +450,7 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
                   {busy === "undo" ? "Undoing..." : "Undo last change"}
                 </button>
               </div>
+              {msg && <div className="banner good-bg" style={{ marginTop: 12 }}>{msg}</div>}
             </section>
           </div>
         </div>
