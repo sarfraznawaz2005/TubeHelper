@@ -19,6 +19,10 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
   // "busy": the AI is picking the phrase. "ai": the AI picked it. "failed": the AI could not pick it.
   const [seedState, setSeedState] = useState<"" | "busy" | "ai" | "failed">("");
   const seedTouched = useRef(false);
+  // What the AI button is doing now, shown on the button.
+  const [step, setStep] = useState("");
+  // The running AI phrase pick, so the AI button can wait for it.
+  const seedJob = useRef<Promise<string> | null>(null);
   const [notes, setNotes] = useState("");
   const [research, setResearch] = useState<Research | null>(null);
   const [sugg, setSugg] = useState<Suggestions | null>(null);
@@ -55,6 +59,7 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
   useEffect(() => {
     let live = true;
     seedTouched.current = false;
+    seedJob.current = null;
     setSeedState("");
     loadVideo().then(
       (v) => {
@@ -64,14 +69,15 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
         setFormat(v.format);
         if (!hasAi) return;
         setSeedState("busy");
-        api.guessSeed(videoId).then(
+        const job = api.guessSeed(videoId).catch(() => "");
+        seedJob.current = job;
+        job.then(
           (p) => {
             if (!live || seedTouched.current) return setSeedState("");
             if (!p) return setSeedState("failed");
             setSeed(p);
             setSeedState("ai");
           },
-          () => live && setSeedState(seedTouched.current ? "" : "failed"),
         );
       },
       (e) => live && setErr(errText(e)),
@@ -108,17 +114,52 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
 
   const doSuggest = () =>
     run("ai", async () => {
-      // Run research again if the search phrase changed since the last research.
-      // Run research again if the search phrase or the format changed since the last research.
-      const fresh =
-        research && research.format === format && research.seed === seed.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 100);
-      const r = fresh ? research : await api.research(videoId, seed, format);
-      setResearch(r);
-      const s = await api.suggest(videoId, r, notes, format);
-      setSugg(s);
-      if (s.mainKeyword) setCheckWord(s.mainKeyword);
-      setHashtagsState(s.hashtags);
-      setDraft({ title: s.titles[0]?.text ?? draft.title, description: putHashtags(s.description, s.hashtags), tags: s.tags });
+      // If the AI is still picking the search phrase, wait for it. The user's own text always wins.
+      let phrase = seed;
+      try {
+        if (seedJob.current && !seedTouched.current) {
+          setStep("AI is picking a search phrase...");
+          const p = await seedJob.current;
+          if (p && !seedTouched.current) phrase = p;
+        }
+        seedJob.current = null;
+        const norm = (x: string) => x.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 100);
+        // Run research again if the search phrase or the format changed since the last research.
+        const fresh = research && research.format === format && research.seed === norm(phrase);
+        setStep("Researching keywords...");
+        let r = fresh ? research : await api.research(videoId, phrase, format);
+        setResearch(r);
+        setStep("AI is writing...");
+        let s = await api.suggest(videoId, r, notes, format);
+        // The AI can find a better main phrase than the one we researched.
+        // Then research that phrase too and write again, so all the data matches the best phrase. One extra round only.
+        if (s.mainKeyword && norm(s.mainKeyword) !== r.seed) {
+          const first = s.usage;
+          setStep(`Researching the better phrase "${s.mainKeyword}"...`);
+          r = await api.research(videoId, s.mainKeyword, format);
+          setResearch(r);
+          // Show the phrase that was really researched. A second click then uses the same data.
+          setSeed(s.mainKeyword);
+          setSeedState("ai");
+          setStep("AI is writing again...");
+          s = await api.suggest(videoId, r, notes, format);
+          s = {
+            ...s,
+            usage: {
+              ...s.usage,
+              inputTokens: s.usage.inputTokens + first.inputTokens,
+              outputTokens: s.usage.outputTokens + first.outputTokens,
+              costUsd: s.usage.costUsd + first.costUsd,
+            },
+          };
+        }
+        setSugg(s);
+        if (s.mainKeyword) setCheckWord(s.mainKeyword);
+        setHashtagsState(s.hashtags);
+        setDraft({ title: s.titles[0]?.text ?? draft.title, description: putHashtags(s.description, s.hashtags), tags: s.tags });
+      } finally {
+        setStep("");
+      }
     });
 
   const changed = video && (draft.title !== video.title || draft.description !== video.description || !sameTags(draft.tags, video.tags));
@@ -188,7 +229,7 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
           <div className="row small fmt-row">
             <span className="muted">Format:</span>
             {(["short", "long"] as VideoFormat[]).map((f) => (
-              <button key={f} className={format === f ? "tab on" : "tab"} onClick={() => setFormat(f)}>
+              <button key={f} className={format === f ? "tab on" : "tab"} onClick={() => setFormat(f)} disabled={!!busy}>
                 {f === "short" ? "Short" : "Long video"}
               </button>
             ))}
@@ -245,11 +286,11 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
                   {busy === "research" ? "Researching..." : "Research keywords"}
                 </button>
                 <button className="primary" onClick={() => void doSuggest()} disabled={!!busy || !seed.trim() || !hasAi}>
-                  {busy === "ai" ? "AI is writing..." : "Write suggestions with AI"}
+                  {busy === "ai" ? step || "AI is writing..." : "Write suggestions with AI"}
                 </button>
               </div>
               <p className="muted small">
-                Research uses about 102 of your 10,000 free YouTube units per day.
+                Research uses about 102 of your 10,000 free YouTube units per day. The AI button can research 2 times (about 204 units) when the AI finds a better phrase.
                 {!hasAi && " Add a Claude API key in Settings, or pick Claude Code there."}
               </p>
             </section>
