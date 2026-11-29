@@ -143,6 +143,8 @@ export interface Api {
   listVideos(pageToken?: string): Promise<{ items: VideoItem[]; nextPageToken?: string }>;
   getVideo(id: string): Promise<VideoDetail>;
   research(videoId: string, seed: string, format: VideoFormat): Promise<Research>;
+  /** AI pick of a short search phrase for the video. */
+  guessSeed(videoId: string): Promise<string>;
   suggest(videoId: string, research: Research, notes: string, format: VideoFormat): Promise<Suggestions>;
   applyMetadata(videoId: string, change: MetaChange): Promise<VideoDetail>;
   undoLast(videoId: string): Promise<VideoDetail>;

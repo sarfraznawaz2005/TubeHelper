@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { HistoryEntry, MetaChange, Research, Suggestions, VideoDetail, VideoFormat } from "../shared/types";
 import { api, errText, fmt } from "./api";
 import { cleanHashtag, hashtagsIn, putHashtags, seoChecks, tagChars } from "./seo";
@@ -16,6 +16,9 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
   const [video, setVideo] = useState<VideoDetail | null>(null);
   const [tab, setTab] = useState<"text" | "thumb">("text");
   const [seed, setSeed] = useState("");
+  // "busy": the AI is picking the phrase. "ai": the AI picked it. "failed": the AI could not pick it.
+  const [seedState, setSeedState] = useState<"" | "busy" | "ai" | "failed">("");
+  const seedTouched = useRef(false);
   const [notes, setNotes] = useState("");
   const [research, setResearch] = useState<Research | null>(null);
   const [sugg, setSugg] = useState<Suggestions | null>(null);
@@ -50,13 +53,32 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
   };
 
   useEffect(() => {
+    let live = true;
+    seedTouched.current = false;
+    setSeedState("");
     loadVideo().then(
       (v) => {
+        if (!live) return;
+        // Simple first value. The AI replaces it when it is ready, if the user did not type.
         setSeed(v.tags[0] || v.title);
         setFormat(v.format);
+        if (!hasAi) return;
+        setSeedState("busy");
+        api.guessSeed(videoId).then(
+          (p) => {
+            if (!live || seedTouched.current) return setSeedState("");
+            if (!p) return setSeedState("failed");
+            setSeed(p);
+            setSeedState("ai");
+          },
+          () => live && setSeedState(seedTouched.current ? "" : "failed"),
+        );
       },
-      (e) => setErr(errText(e)),
+      (e) => live && setErr(errText(e)),
     );
+    return () => {
+      live = false;
+    };
   }, [videoId]);
 
   // The phrase the score checks against. The AI's main phrase wins once it is there; the user can edit it.
@@ -202,8 +224,18 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
               <h2>1. Research</h2>
               <label>
                 Main search phrase (what should people type to find this video?)
-                <input value={seed} onChange={(e) => setSeed(e.target.value)} />
+                <input
+                  value={seed}
+                  onChange={(e) => {
+                    seedTouched.current = true;
+                    setSeedState("");
+                    setSeed(e.target.value);
+                  }}
+                />
               </label>
+              {seedState === "busy" && <p className="muted small">AI is picking a search phrase...</p>}
+              {seedState === "ai" && <p className="muted small">Picked by AI from the title, description and tags. Change it if it is wrong.</p>}
+              {seedState === "failed" && <p className="muted small">AI could not pick a phrase. This is the first tag or the title.</p>}
               <label>
                 Notes for the AI (optional: what is the video about, who is it for)
                 <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} />

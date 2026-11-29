@@ -21,6 +21,7 @@ const api: Api = {
   listVideos: (pageToken) => call("videos:list", pageToken),
   getVideo: (id) => call("video:get", id),
   research: (id, seed, format) => call("video:research", id, seed, format),
+  guessSeed: (id) => call("video:guessSeed", id),
   suggest: (id, research, notes, format) => call("video:suggest", id, research, notes, format),
   applyMetadata: (id, change) => call("video:apply", id, change),
   undoLast: (id) => call("video:undo", id),

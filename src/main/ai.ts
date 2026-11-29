@@ -102,8 +102,8 @@ export async function suggest(videoId: string, research: Research, notes: string
 
   const out =
     provider === "claude-code"
-      ? await viaClaudeCode(system, model, prompt)
-      : await viaApi(system, (await getSecrets()).anthropicKey, model, prompt);
+      ? await viaClaudeCode(Output, system, model, prompt)
+      : await viaApi(Output, system, (await getSecrets()).anthropicKey, model, prompt);
   const parsed = out.parsed;
 
   const p = priceFor(model);
@@ -125,40 +125,81 @@ export async function suggest(videoId: string, research: Research, notes: string
   };
 }
 
-type Parsed = z.infer<typeof Output>;
-interface AiOut {
-  parsed: Parsed;
+const SeedOut = z.object({ phrase: z.string() });
+
+const SEED_SYSTEM = `You pick the main YouTube search phrase for one video.
+Return "phrase": the 2-4 words a viewer most likely types into the YouTube search box to find this video.
+- Use the title, description and tags. Pick what the video is really about, not the whole title.
+- Prefer common, popular wording over rare wording.
+- Same language and script as the title. Lower case.
+- No channel, creator or show names. No hashtags, quotes or emojis.`;
+
+/** Asks the AI for a short search phrase to start the research with. */
+export async function guessSeed(videoId: string): Promise<string> {
+  const provider = getAiProvider();
+  const model = getModel();
+  const video = await getVideo(videoId);
+  const data = {
+    title: video.title,
+    description: video.description.slice(0, 1500),
+    tags: video.tags.slice(0, 30),
+  };
+  const prompt = `Here is the video as JSON. Pick the search phrase.\n\n${JSON.stringify(data)}`;
+  const out =
+    provider === "claude-code"
+      ? await viaClaudeCode(SeedOut, SEED_SYSTEM, model, prompt, "low")
+      : await viaApi(SeedOut, SEED_SYSTEM, (await getSecrets()).anthropicKey, model, prompt, "low", 2000);
+  return out.parsed.phrase.replace(/[<>"#]/g, "").replace(/\s+/g, " ").trim().toLowerCase().slice(0, 100);
+}
+
+type Effort = "low" | "medium";
+interface AiOut<T> {
+  parsed: T;
   inputTokens: number;
   outputTokens: number;
 }
 
 /** Uses the user's Claude subscription through the local Claude Code CLI. No API key. */
-async function viaClaudeCode(system: string, model: string, prompt: string): Promise<AiOut> {
+async function viaClaudeCode<S extends z.ZodType>(
+  schema: S,
+  system: string,
+  model: string,
+  prompt: string,
+  effort: Effort = "medium",
+): Promise<AiOut<z.infer<S>>> {
   const r = await runClaudeCode({
     system,
     prompt,
-    schema: zodOutputFormat(Output).schema,
+    schema: zodOutputFormat(schema).schema,
     model,
-    effort: "medium",
+    effort,
   });
-  const check = Output.safeParse(r.data);
+  const check = schema.safeParse(r.data);
   if (!check.success) throw new Error("Claude Code's answer had the wrong shape. Try again.");
   return { parsed: check.data, inputTokens: r.inputTokens, outputTokens: r.outputTokens };
 }
 
 /** Uses a Claude API key (pay per use). */
-async function viaApi(system: string, key: string | undefined, model: string, prompt: string): Promise<AiOut> {
+async function viaApi<S extends z.ZodType>(
+  schema: S,
+  system: string,
+  key: string | undefined,
+  model: string,
+  prompt: string,
+  effort: Effort = "medium",
+  maxTokens = 16000,
+): Promise<AiOut<z.infer<S>>> {
   if (!key) throw new Error("Add your Claude API key in Settings first, or switch the AI source to Claude Code.");
   const client = new Anthropic({ apiKey: key });
   const base = {
     model,
-    max_tokens: 16000,
+    max_tokens: maxTokens,
     system,
     messages: [{ role: "user" as const, content: prompt }],
-    output_config: { effort: "medium" as const, format: zodOutputFormat(Output) },
+    output_config: { effort, format: zodOutputFormat(schema) },
   };
 
-  let parsed: Parsed | null;
+  let parsed: z.infer<S> | null;
   let stop: string | null;
   let usage: { input_tokens: number; output_tokens: number };
   try {

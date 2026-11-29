@@ -6,7 +6,7 @@ import * as google from "./google";
 import * as yt from "./youtube";
 import * as history from "./history";
 import { research } from "./research";
-import { suggest } from "./ai";
+import { guessSeed, suggest } from "./ai";
 import { claudeVersion } from "./claudeCode";
 import type { MetaChange } from "../shared/types";
 
@@ -102,6 +102,10 @@ function registerIpc() {
   handle("video:research", (id: string, seed: string, format: unknown) => {
     yt.assertVideoId(id);
     return research(id, typeof seed === "string" ? seed : "", fmt(format));
+  });
+  handle("video:guessSeed", (id: string) => {
+    yt.assertVideoId(id);
+    return guessSeed(id);
   });
   handle("video:suggest", (id: string, r, notes: string, format: unknown) => {
     yt.assertVideoId(id);
