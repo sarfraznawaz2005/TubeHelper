@@ -8,6 +8,7 @@ import * as history from "./history";
 import { research } from "./research";
 import { guessSeed, suggest } from "./ai";
 import * as ranks from "./ranks";
+import * as insights from "./insights";
 import { claudeVersion } from "./claudeCode";
 import type { MetaChange } from "../shared/types";
 
@@ -121,14 +122,26 @@ function registerIpc() {
     yt.assertVideoId(id);
     const clean = yt.cleanChange(change);
     const before = await yt.getVideo(id);
-    const updated = await yt.updateMetadata(id, clean);
+    let sent = clean;
+    let updated;
+    try {
+      updated = await yt.updateMetadata(id, sent);
+    } catch (e) {
+      // A Test & Compare test runs in YouTube Studio: YouTube blocks title changes until it ends.
+      // Then keep the current title and still save the description and tags.
+      // The screen sees the old title in the answer and tells the user.
+      const titleBlocked = /UPDATE_TITLE_NOT_ALLOWED_DURING_TEST_AND_COMPARE/.test((e as Error)?.message ?? "");
+      if (!titleBlocked || clean.title === before.title) throw e;
+      sent = { ...clean, title: before.title };
+      updated = await yt.updateMetadata(id, sent);
+    }
     // Save the backup only after YouTube accepted the change.
     history.add({
       time: new Date().toISOString(),
       videoId: id,
       kind: "metadata",
       before: { title: before.title, description: before.description, tags: before.tags },
-      after: clean,
+      after: sent,
     });
     return updated;
   });
@@ -142,6 +155,21 @@ function registerIpc() {
     return updated;
   });
   handle("history:summary", () => history.summary());
+  handle("insights:traffic", (id?: unknown) => {
+    if (id === undefined || id === null) return insights.traffic();
+    yt.assertVideoId(id);
+    return insights.traffic(id);
+  });
+  handle("insights:results", () => insights.results());
+  handle("insights:standing", (id: string) => {
+    yt.assertVideoId(id);
+    return insights.standing(id);
+  });
+  handle("video:searchTerms", async (id: string) => {
+    yt.assertVideoId(id);
+    const v = await yt.getVideo(id);
+    return yt.searchTerms(id, v.publishedAt);
+  });
   handle("ranks:get", (id: string) => {
     yt.assertVideoId(id);
     return ranks.forVideo(id);

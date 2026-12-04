@@ -65,9 +65,11 @@ async function readJson<T>(res: Response): Promise<T> {
     /* not JSON */
   }
   if (!res.ok) {
-    const msg =
-      (json as { error?: { message?: string } } | undefined)?.error?.message || text.slice(0, 300) || res.statusText;
-    throw new Error(`YouTube API error (${res.status}): ${msg}`);
+    const err = (json as { error?: { message?: string; errors?: { reason?: string; message?: string }[] } } | undefined)?.error;
+    const msg = err?.message || text.slice(0, 300) || res.statusText;
+    // The exact reason (for example "invalidTags") says much more than the general message.
+    const reasons = [...new Set((err?.errors ?? []).map((e) => e.reason).filter(Boolean))].join(", ");
+    throw new Error(`YouTube API error (${res.status}): ${msg}${reasons ? ` [reason: ${reasons}]` : ""}`);
   }
   return json as T;
 }

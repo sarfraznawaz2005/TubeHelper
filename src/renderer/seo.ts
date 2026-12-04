@@ -83,12 +83,15 @@ export function seoChecks(
   // Chapters count little: the AI must not invent timestamps, so only the creator can add them.
   const checks: Check[] = short
     ? [
-        { weight: 2, ok: tLen >= 20 && tLen <= 60, text: `Title length is ${tLen} (best for Shorts: 20-60)` },
-        { weight: 4, ok: Boolean(k) && t.includes(k), text: "Main keyword is in the title" },
-        { weight: 2, ok: Boolean(k) && t.indexOf(k) >= 0 && t.indexOf(k) <= 15, text: "Main keyword is at the start of the title" },
-        { weight: 2, ok: Boolean(k) && first.includes(k), text: "Main keyword is in the first sentence of the description" },
+        // Shorts get most views from the Shorts feed, not search, so keyword checks count less here.
+        // The hook in the title matters most, but a simple checklist cannot judge a hook.
+        { weight: 3, ok: tLen >= 20 && tLen <= 60, text: `Title length is ${tLen} (best for Shorts: 20-60)` },
+        { weight: 2, ok: Boolean(k) && t.includes(k), text: "Main keyword is in the title" },
+        { weight: 1, ok: Boolean(k) && t.indexOf(k) >= 0 && t.indexOf(k) <= 15, text: "Main keyword is at the start of the title" },
+        { weight: 1, ok: Boolean(k) && first.includes(k), text: "Main keyword is in the first sentence of the description" },
         { weight: 1, ok: description.length >= 80, text: `Description length is ${description.length} (best for Shorts: 80+)` },
-        { weight: 2, ok: hasShorts, text: "#shorts is in the title or description" },
+        // Weight 0: shown for information only. YouTube finds Shorts by length and shape, not by #shorts.
+        { weight: 0, ok: hasShorts, text: "#shorts is in the title or description (optional)" },
         { weight: 1, ok: hashes.length >= 3 && hashes.length <= 10, text: `${hashes.length} hashtags (best: 3-10, never over 15)` },
         { weight: 1, ok: tags.length >= 5, text: `${tags.length} tags (best for Shorts: 5+)` },
         { weight: 1, ok: Boolean(k) && tags.some((x) => norm(x) === k), text: "Main keyword is a tag" },

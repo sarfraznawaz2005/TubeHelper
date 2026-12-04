@@ -31,6 +31,11 @@ const WAIT_TEXT: Record<keyof Api, string | null> = {
   optimized: null,
   // Rank checks run in the background, so they do not block the screen.
   ranks: null,
+  // Analytics facts load in the background too.
+  traffic: null,
+  results: null,
+  standing: null,
+  searchTerms: null,
   checkRanks: null,
   currentThumbnail: "Loading the thumbnail...",
   uploadThumbnail: "Uploading the thumbnail to YouTube...",

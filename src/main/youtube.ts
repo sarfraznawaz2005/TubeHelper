@@ -64,6 +64,18 @@ export function resetChannelCache() {
   uploadsCache = null;
 }
 
+/** Title and upload date of up to 50 videos in one call (1 quota unit). */
+export async function videoBasics(ids: string[]): Promise<Map<string, { title: string; publishedAt: string; channelId: string }>> {
+  const vids = (await getVideos(ids.filter((id) => /^[\w-]{11}$/.test(id)))).map(withRecentWrite);
+  return new Map(vids.map((v) => [v.id, { title: v.snippet.title, publishedAt: v.snippet.publishedAt, channelId: v.snippet.channelId }]));
+}
+
+/** The id of the channel that is active now. */
+export async function myChannelId(): Promise<string> {
+  if (!uploadsCache) await getChannel();
+  return uploadsCache!.channelId;
+}
+
 async function getVideos(ids: string[]): Promise<ApiVideo[]> {
   if (!ids.length) return [];
   const r = await gfetch<{ items?: ApiVideo[] }>(

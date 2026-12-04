@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ChannelInfo, OptimizedInfo, VideoItem } from "../shared/types";
+import type { ChannelInfo, OptimizedInfo, ResultsSummary, Traffic, VideoItem } from "../shared/types";
 import { api, errText, fmt } from "./api";
 
 type SortKey = "new" | "old" | "views" | "fewViews" | "notDone" | "done";
@@ -26,6 +26,10 @@ export function Videos({ onOpen }: { onOpen: (id: string) => void }) {
   const [err, setErr] = useState("");
   const [filter, setFilter] = useState("");
   const [done, setDone] = useState<Record<string, OptimizedInfo>>({});
+  // Facts from YouTube Analytics, loaded in the background.
+  const [traf, setTraf] = useState<Traffic | null>(null);
+  const [results, setResults] = useState<ResultsSummary | null>(null);
+  const [factsErr, setFactsErr] = useState("");
   // Kept while the app runs (also when you open a video and come back). "Newest first" after a restart.
   const [sort, setSortState] = useState<SortKey>(() => savedSort);
   const setSort = (k: SortKey) => {
@@ -53,6 +57,8 @@ export function Videos({ onOpen }: { onOpen: (id: string) => void }) {
   useEffect(() => {
     api.getChannel().then(setChannel, (e) => setErr(errText(e)));
     api.optimized().then(setDone, () => undefined);
+    api.traffic().then(setTraf, (e) => setFactsErr(errText(e)));
+    api.results().then(setResults, (e) => setFactsErr(errText(e)));
     // With a saved sort other than "newest first", load all videos so the sort covers all of them.
     void more().then((token) => {
       if (savedSort !== "new" && token) void loadAll(token);
@@ -130,6 +136,7 @@ export function Videos({ onOpen }: { onOpen: (id: string) => void }) {
         <input className="search" placeholder="Filter loaded videos..." value={filter} onChange={(e) => setFilter(e.target.value)} />
       </div>
       {err && <div className="banner error">{err}</div>}
+      <ChannelFacts traf={traf} results={results} err={factsErr} />
       <div className="grid">
         {shown.map((v) => (
           <button key={v.id} className="vcard" onClick={() => onOpen(v.id)}>
@@ -177,5 +184,91 @@ function DoneBadge({ info }: { info: OptimizedInfo }) {
         <path d="M4.5 8.3l2.3 2.3 4.7-5" fill="none" stroke="#04200f" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </span>
+  );
+}
+
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+const changeText = (before: number, after: number) => {
+  if (before <= 0) return "-";
+  const x = after / before - 1;
+  return `${x >= 0 ? "+" : ""}${Math.round(x * 100)}%`;
+};
+
+/** Where the channel's views come from, and did the changes made with this app help. */
+function ChannelFacts({ traf, results, err }: { traf: Traffic | null; results: ResultsSummary | null; err: string }) {
+  const [open, setOpen] = useState(false);
+  if (!err && !traf?.total && !results?.measured.length && !results?.pending.length && !results?.tooNew.length) return null;
+  // Under about 5 views per day in total, the numbers are mostly luck: no green or red.
+  const enough = results ? results.changedBefore + results.changedAfter >= 5 : false;
+  const m = results?.measured ?? [];
+  const vid = results && results.changedBefore > 0 ? results.changedAfter / results.changedBefore - 1 : null;
+  const ch = results && results.channelBefore > 0 ? results.channelAfter / results.channelBefore - 1 : null;
+  return (
+    <section className="card" style={{ marginBottom: 14 }}>
+      {traf && traf.total > 0 && (
+        <p className="small" style={{ marginTop: 0 }}>
+          <b>Where your views come from</b> (last {traf.days} days):{" "}
+          {traf.rows
+            .slice(0, 4)
+            .map((r) => `${r.label} ${pct(r.share)}`)
+            .join(" · ")}
+        </p>
+      )}
+      {results && m.length > 0 && (
+        <p className="small">
+          <b>Did your changes work?</b> {m.length} changed {m.length === 1 ? "video" : "videos"}: views per day{" "}
+          <span className={!enough ? "" : vid !== null && ch !== null && vid > ch ? "good" : "bad"}>
+            {changeText(results.changedBefore, results.changedAfter)}
+          </span>{" "}
+          after the change. Whole channel in the same days: {changeText(results.channelBefore, results.channelAfter)}.
+          {!enough && " Too few views to judge."}{" "}
+          <button className="tab" onClick={() => setOpen(!open)}>
+            {open ? "Hide videos" : "Show videos"}
+          </button>
+        </p>
+      )}
+      {results && !m.length && results.pending.length > 0 && (
+        <p className="small muted">
+          <b>Did your changes work?</b> Not ready yet. The first result comes on{" "}
+          {new Date(results.pending[results.pending.length - 1].readyOn).toLocaleDateString()}.
+        </p>
+      )}
+      {open && (
+        <table>
+          <thead>
+            <tr>
+              <th>Video</th>
+              <th>Changed</th>
+              <th>Views/day before → after</th>
+              <th>Video</th>
+              <th>Channel</th>
+            </tr>
+          </thead>
+          <tbody>
+            {m.map((r) => (
+              <tr key={r.videoId}>
+                <td>{r.title}</td>
+                <td className="muted">{new Date(r.changedAt).toLocaleDateString()}</td>
+                <td>
+                  {r.beforePerDay.toFixed(1)} → {r.afterPerDay.toFixed(1)}
+                </td>
+                <td>{changeText(r.beforePerDay, r.afterPerDay)}</td>
+                <td className="muted">{changeText(r.channelBeforePerDay, r.channelAfterPerDay)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {err && <p className="bad small">Could not load YouTube Analytics: {err}</p>}
+      {results && (m.length > 0 || results.pending.length > 0 || results.tooNew.length > 0) && (
+        <p className="muted small" style={{ marginBottom: 0 }}>
+          Compares up to 14 days before each change with up to 14 days after it. The whole channel in the same days shows what
+          would happen anyway. On small numbers, luck plays a big part. From YouTube Analytics (no API units).
+          {results.pending.length > 0 && ` ${results.pending.length} newer changes are not ready yet.`}
+          {results.tooNew.length > 0 &&
+            ` ${results.tooNew.length} changes were made on videos under 4 weeks old; launch views make a fair test impossible, so they are left out.`}
+        </p>
+      )}
+    </section>
   );
 }

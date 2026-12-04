@@ -4,6 +4,7 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import { getAiProvider, getModel, getSecrets } from "./settings";
 import { runClaudeCode } from "./claudeCode";
+import { standing, traffic } from "./insights";
 import { getVideo, tagChars } from "./youtube";
 import { MODELS, type Research, type Suggestions, type VideoFormat } from "../shared/types";
 
@@ -25,6 +26,8 @@ Rules for every video:
 - mainKeyword: the one search phrase (2-5 words) that best matches what this video is really about and that people search for. Prefer a specific phrase or question a viewer types (for example "how do trees share food") over a broad topic word. Pick it from the autocomplete phrases, the search terms, or the top videos. It can differ from the given main search phrase if that phrase is too broad or does not fit the video. Use it in the title, the first sentence of the description, and the first tag.
 - Pick a mainKeyword this channel can rank for. Look at competitionForMainSearchPhrase (it is for the given main search phrase) and at channelSubscribers of the top videos. If the level is "very hard" or "hard", big channels own that phrase: choose a more specific, longer phrase (3-5 words) from the autocomplete phrases that still matches this video and that few top videos use (low usedByTopVideos). If the level is "good", keep the phrase if it fits the video. Never pick a phrase only because it is easy; it must match what the video is about.
 - If keepMainSearchPhrase is true, the phrase was already chosen and researched: mainKeyword MUST be exactly mainSearchPhrase. Do not pick another one.
+- viewSources shows where this video gets its views. If YouTube search is a small part (under about 20%), most viewers find it in a feed: make the title a strong hook first (curiosity, clear promise) and use keywords where they read naturally. If search is a big part, keep the mainKeyword near the start of the title.
+- If videoPerformance.doingWell is true, this video already gets much more views than the channel's usual video. Do not risk it: titles[0] must be the current title, exactly. The other titles may only be small edits of it. Keep the first 2 lines of the current description; improve only what comes after them. Tags and hashtags may improve.
 - Write in the same language and script as the current title. Keep the creator's style.
 - Use only facts from the current title, description and the creator's notes. Do not invent facts, numbers, names, promises or timestamps.
 - No misleading clickbait. The title must match the video.
@@ -38,10 +41,10 @@ Rules for every video:
 - notes: 2-4 short, practical tips for this video.`;
 
 const SHORT_RULES = `This video is a YouTube SHORT (vertical, up to 3 minutes). Most Shorts views come from the Shorts feed, so the first words matter most.
-- titles: 25-60 characters. Put the mainKeyword or the hook in the first 3-4 words. Short, clear, curious.
+- titles: 25-60 characters. The hook comes first: curiosity, a surprising fact, or a clear promise in the first 3-4 words. Keywords come second; use the mainKeyword only where it reads naturally. Short, clear, curious.
 - description: short. 1-3 sentences, about 100-300 characters before the hashtag line, with the mainKeyword in the first sentence. Keep links from the current description. Do not add chapters.
 - tags: 5-15 tags.
-- hashtags: "#shorts" MUST be the first hashtag. Then 2-9 more.
+- hashtags: put "#shorts" first (YouTube finds Shorts without it, but it does no harm). Then 2-9 more.
 - thumbnailTexts: Shorts often have no custom thumbnail in the feed; give big 1-3 word hooks that also work as on-screen text.`;
 
 const LONG_RULES = `This video is a LONG-FORM video (not a Short). Search and suggested videos matter most.
@@ -90,6 +93,8 @@ export async function suggest(
   const system = `${COMMON}\n\n${format === "short" ? SHORT_RULES : LONG_RULES}`;
 
   const r = research ?? ({} as Research);
+  // Facts from YouTube Analytics. If they fail, the AI works without them.
+  const [traf, stand] = await Promise.all([traffic(videoId).catch(() => null), standing(videoId).catch(() => null)]);
   const data = {
     format: format === "short" ? "Short" : "long-form",
     video: {
@@ -100,6 +105,16 @@ export async function suggest(
       publishedAt: video.publishedAt,
     },
     creatorNotes: typeof notes === "string" ? notes.slice(0, 3000) : "",
+    viewSources: traf?.total
+      ? traf.rows.slice(0, 6).map((x) => `${x.label}: ${Math.round(x.share * 100)}%`)
+      : "unknown (too few views)",
+    videoPerformance: stand
+      ? {
+          viewsPerDay: Math.round(stand.perDay * 10) / 10,
+          channelUsualViewsPerDay: Math.round(stand.channelMedianPerDay * 10) / 10,
+          doingWell: stand.doingWell,
+        }
+      : "unknown",
     mainSearchPhrase: String(r.seed ?? "").slice(0, 100),
     keepMainSearchPhrase: keepPhrase,
     autocomplete: (r.keywords ?? []).slice(0, 40).map((k) => ({ phrase: k.phrase, demand: k.demand, usedByTopVideos: k.inCompetitors })),
@@ -136,7 +151,17 @@ export async function suggest(
   const p = priceFor(model);
   return {
     mainKeyword: (keepPhrase && r.seed ? r.seed : parsed.mainKeyword).replace(/[<>]/g, "").trim().slice(0, 100),
-    titles: parsed.titles.slice(0, 5).map((t) => ({ text: t.text.replace(/[<>]/g, "").slice(0, 100), why: t.why })),
+    // A video that already does well keeps its title as the first choice, whatever the AI wrote.
+    titles: (stand?.doingWell
+      ? [
+          { text: video.title, why: "Kept: this video already gets much more views than your usual video." },
+          ...parsed.titles.filter((t) => t.text.trim() !== video.title.trim()),
+        ]
+      : parsed.titles
+    )
+      .slice(0, 5)
+      .map((t) => ({ text: t.text.replace(/[<>]/g, "").slice(0, 100), why: t.why })),
+    keptTitle: Boolean(stand?.doingWell),
     description: parsed.description.replace(/[<>]/g, ""),
     tags: fitTags(parsed.tags),
     hashtags: cleanHashtags(parsed.hashtags, format),

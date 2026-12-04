@@ -61,7 +61,8 @@ export async function checkRanks(videoId: string, phrases: string[]): Promise<Ra
     while (i < list.length) {
       const n = i++;
       try {
-        const ids = await searchPage(list[n]);
+        // One retry after a short pause: a single slow or broken page load is common.
+        const ids = await searchPage(list[n]).catch(() => new Promise<string[]>((ok, no) => setTimeout(() => searchPage(list[n]).then(ok, no), 1500)));
         const pos = ids.indexOf(videoId);
         rows[n] = { phrase: list[n], rank: pos >= 0 ? pos + 1 : null, of: ids.length };
       } catch {

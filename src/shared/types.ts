@@ -94,6 +94,8 @@ export interface Research {
 export interface Suggestions {
   /** The best main search phrase for this video, picked by the AI from the research data. */
   mainKeyword: string;
+  /** true: the video already does well, so the first title is the current title, unchanged. */
+  keptTitle?: boolean;
   titles: { text: string; why: string }[];
   description: string;
   tags: string[];
@@ -137,6 +139,64 @@ export interface MetaChange {
   title: string;
   description: string;
   tags: string[];
+}
+
+/** One traffic source, for example YouTube search or the Shorts feed. */
+export interface TrafficRow {
+  source: string;
+  label: string;
+  views: number;
+  /** 0-1 */
+  share: number;
+}
+
+/** Where views come from (YouTube Analytics). */
+export interface Traffic {
+  days: number;
+  total: number;
+  rows: TrafficRow[];
+  /** 0-1: share of views from YouTube search. */
+  searchShare: number;
+  /** 0-1: share of views from the Shorts feed. */
+  shortsFeedShare: number;
+}
+
+/** Views per day before and after the last change of one video, and of the whole channel in the same days. */
+export interface ChangeResult {
+  videoId: string;
+  title: string;
+  changedAt: string;
+  beforeDays: number;
+  afterDays: number;
+  beforePerDay: number;
+  afterPerDay: number;
+  channelBeforePerDay: number;
+  channelAfterPerDay: number;
+}
+
+export interface ResultsSummary {
+  /** Changes old enough to measure. */
+  measured: ChangeResult[];
+  /** Changes too new to measure yet, with the day results are ready. */
+  pending: { videoId: string; title: string; changedAt: string; readyOn: string }[];
+  /** Changed when the video was under 28 days old: launch views make a fair test impossible. */
+  tooNew: { videoId: string; title: string; changedAt: string }[];
+  /** All measured videos together: views per day before and after. */
+  changedBefore: number;
+  changedAfter: number;
+  /** The whole channel in the same days. */
+  channelBefore: number;
+  channelAfter: number;
+}
+
+/** Does this video already do much better than the channel's usual video? */
+export interface Standing {
+  views: number;
+  perDay: number;
+  channelMedianPerDay: number;
+  /** perDay / channelMedianPerDay */
+  ratio: number;
+  doingWell: boolean;
 }
 
 /** Where the video shows in YouTube search for one phrase. rank null: not on the first page (or failed). */
@@ -196,6 +256,14 @@ export interface Api {
   applyMetadata(videoId: string, change: MetaChange): Promise<VideoDetail>;
   undoLast(videoId: string): Promise<VideoDetail>;
   history(videoId: string): Promise<HistoryEntry[]>;
+  /** Where views come from, last 90 days. With a video id: that video only. */
+  traffic(videoId?: string): Promise<Traffic>;
+  /** Before/after results of the changes made with this app. */
+  results(): Promise<ResultsSummary>;
+  /** How this video does compared with the channel's usual video. */
+  standing(videoId: string): Promise<Standing>;
+  /** Search words that brought viewers to this video. No API units (Analytics). */
+  searchTerms(videoId: string): Promise<SearchTerm[]>;
   /** Saved rank checks for a video, newest first. */
   ranks(videoId: string): Promise<RankSnapshot[]>;
   /** Checks where the video ranks in YouTube search for these phrases, and saves the result. */

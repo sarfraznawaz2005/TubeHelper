@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Competition, HistoryEntry, MetaChange, RankSnapshot, Research, Suggestions, VideoDetail, VideoFormat } from "../shared/types";
+import type { ChangeResult, Competition, HistoryEntry, MetaChange, RankSnapshot, Research, SearchTerm, Standing, Traffic, Suggestions, VideoDetail, VideoFormat } from "../shared/types";
 import { api, errText, fmt } from "./api";
 import { cleanHashtag, hashtagsIn, putHashtags, seoChecks, tagChars } from "./seo";
 import { ThumbnailEditor } from "./Thumbnail";
@@ -29,7 +29,11 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
   const [newTag, setNewTag] = useState("");
   const [busy, setBusy] = useState<"" | "research" | "ai" | "apply" | "undo">("");
   const [err, setErr] = useState("");
+  // Where to show the error: at the top, or under the Apply button (for Apply and Undo).
+  const [errAtApply, setErrAtApply] = useState(false);
   const [msg, setMsg] = useState("");
+  // Yellow note after Apply: the title was not changed because a Test & Compare test runs.
+  const [testNote, setTestNote] = useState(false);
   const [hist, setHist] = useState<HistoryEntry[]>([]);
   const [format, setFormat] = useState<VideoFormat>("long");
   const [hashtags, setHashtagsState] = useState<string[]>([]);
@@ -37,6 +41,14 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
   // Saved rank checks, newest first, and the state of the background check.
   const [ranks, setRanks] = useState<RankSnapshot[]>([]);
   const [rankState, setRankState] = useState<"" | "checking" | "error">("");
+  // Facts from YouTube Analytics, loaded in the background.
+  const [traf, setTraf] = useState<Traffic | null>(null);
+  const [stand, setStand] = useState<Standing | null>(null);
+  const [result, setResult] = useState<ChangeResult | null>(null);
+  const [readyOn, setReadyOn] = useState("");
+  const [terms, setTerms] = useState<SearchTerm[]>([]);
+  const [factsErr, setFactsErr] = useState("");
+  const [tooNew, setTooNew] = useState(false);
 
   /** Checks where the video ranks for these phrases. Runs in the background; never blocks the screen. */
   const runRanks = (phrases: string[]) => {
@@ -54,6 +66,13 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
       () => setRankState("error"),
     );
   };
+
+  /** The phrases to track: main phrase, the top search words that bring viewers, then tags. */
+  const rankPhrases = (main: string, tags: string[], words: SearchTerm[] = terms) => [
+    main,
+    ...words.slice(0, 5).map((t) => t.term),
+    ...tags,
+  ];
 
   const showVideo = (v: VideoDetail) => {
     setVideo(v);
@@ -82,6 +101,27 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
     setSeedState("");
     setRanks([]);
     setRankState("");
+    setTraf(null);
+    setStand(null);
+    setResult(null);
+    setReadyOn("");
+    setTerms([]);
+    setFactsErr("");
+    setTooNew(false);
+    const fail = (e: unknown) => live && setFactsErr(errText(e));
+    api.traffic(videoId).then((t) => live && setTraf(t), fail);
+    api.standing(videoId).then((x) => live && setStand(x), fail);
+    api.results().then(
+      (r) => {
+        if (!live) return;
+        setResult(r.measured.find((m) => m.videoId === videoId) ?? null);
+        setReadyOn(r.pending.find((m) => m.videoId === videoId)?.readyOn ?? "");
+        setTooNew(r.tooNew.some((m) => m.videoId === videoId));
+      },
+      fail,
+    );
+    const termsJob = api.searchTerms(videoId).catch(() => [] as SearchTerm[]);
+    termsJob.then((t) => live && setTerms(t));
     loadVideo().then(
       (v) => {
         if (!live) return;
@@ -96,7 +136,7 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
             if (!changed || !live) return;
           }
           const fresh = saved[0] && Date.now() - Date.parse(saved[0].time) < 20 * 3_600_000;
-          if (!fresh) runRanks([phrase, ...v.tags]);
+          if (!fresh) runRanks(rankPhrases(phrase, v.tags, await termsJob));
         };
         // Simple first value. The AI replaces it when it is ready, if the user did not type.
         setSeed(v.tags[0] || v.title);
@@ -135,10 +175,12 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
     setBusy(kind);
     setErr("");
     setMsg("");
+    setTestNote(false);
     try {
       return await fn();
     } catch (e) {
       setErr(errText(e));
+      setErrAtApply(kind === "apply" || kind === "undo");
       return undefined;
     } finally {
       setBusy("");
@@ -165,10 +207,11 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
         let r = fresh ? research : await api.research(videoId, phrase, format);
         setResearch(r);
         setStep("Round 1: write with AI");
-        let s = await api.suggest(videoId, r, notes, format);
+        // Shorts get 1 round: keep the researched phrase, so the research data matches the title.
+        let s = await api.suggest(videoId, r, notes, format, format === "short");
         // The AI can find a better main phrase than the one we researched.
         // Then research that phrase too and write again, so all the data matches the best phrase. One extra round only.
-        if (s.mainKeyword && norm(s.mainKeyword) !== r.seed) {
+        if (format === "long" && s.mainKeyword && norm(s.mainKeyword) !== r.seed) {
           const first = s.usage;
           setStep(`Round 2: research the better phrase "${s.mainKeyword}"`);
           r = await api.research(videoId, s.mainKeyword, format);
@@ -197,6 +240,10 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
       }
     }));
 
+  // Days since the last text change made with this app. null: never changed.
+  const lastChangeAt = hist.find((h) => h.kind === "metadata" && h.before)?.time;
+  const lastChangeDays = lastChangeAt ? Math.floor((Date.now() - Date.parse(lastChangeAt)) / 86_400_000) : null;
+
   const changed = video && (draft.title !== video.title || draft.description !== video.description || !sameTags(draft.tags, video.tags));
 
   const doApply = () => {
@@ -211,15 +258,30 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
       `Tags: ${sameTags(draft.tags, video.tags) ? "no change" : `${draft.tags.length} tags`}`,
       ``,
       `The old version is saved. You can undo.`,
+      ...(lastChangeDays !== null && lastChangeDays < 14
+        ? [
+            ``,
+            `Note: you changed this video ${lastChangeDays === 0 ? "today" : `${lastChangeDays} days ago`}.`,
+            `A new change now resets the before/after test. Waiting 14 days gives a clear result.`,
+          ]
+        : []),
     ];
     if (!confirm(lines.join("\n"))) return;
     void run("apply", async () => {
       // Use the saved data that YouTube sent back. A new read right now can still show the old text.
-      showVideo(await api.applyMetadata(videoId, draft));
+      setTestNote(false);
+      const wanted = draft.title.replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
+      const saved = await api.applyMetadata(videoId, draft);
+      showVideo(saved);
       setHist(await api.history(videoId));
-      setMsg("Done. YouTube is updated.");
+      if (saved.title !== wanted) {
+        setTestNote(true);
+        setMsg("Done. Description and tags are updated. The title is NOT changed (see below).");
+      } else {
+        setMsg("Done. YouTube is updated.");
+      }
       // First rank check for the new phrases. YouTube needs some days to rank the new text; later checks show the change.
-      runRanks([keyword, ...draft.tags]);
+      runRanks(rankPhrases(keyword, draft.tags));
     });
   };
 
@@ -246,6 +308,15 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
       </div>
     );
   }
+
+  const rankCard = (
+    <RankCard
+      ranks={ranks}
+      state={rankState}
+      short={format === "short"}
+      onCheck={() => runRanks(ranks[0]?.rows.map((r) => r.phrase) ?? rankPhrases(keyword, video.tags))}
+    />
+  );
 
   const tc = tagChars(draft.tags);
   const titleLen = [...draft.title].length;
@@ -291,7 +362,7 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
         </div>
       </div>
 
-      {err && <div className="banner error">{err}</div>}
+      {err && !errAtApply && <div className="banner error">{err}</div>}
 
       {tab === "thumb" && <ThumbnailEditor video={video} ideas={sugg?.thumbnailTexts ?? []} />}
 
@@ -327,16 +398,23 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
                 </button>
               </div>
               <p className="muted small">
-                Research uses about 104 of your 10,000 free YouTube units per day. The AI button can research 2 times (about 208 units) when the AI finds a better phrase.
+                Research uses about 104 of your 10,000 free YouTube units per day. For long videos, the AI button can research 2 times (about 208 units) when the AI finds a better phrase. Shorts: 1 time.
                 {!hasAi && " Add a Claude API key in Settings, or pick Claude Code there."}
               </p>
             </section>
 
-            <RankCard
-              ranks={ranks}
-              state={rankState}
-              onCheck={() => runRanks(ranks[0]?.rows.map((r) => r.phrase) ?? [keyword, ...(video?.tags ?? [])])}
+            <InsightCard
+              traf={traf}
+              stand={stand}
+              // A result for an older change is not about the last change: do not show it.
+              result={result && result.changedAt === lastChangeAt ? result : null}
+              readyOn={readyOn}
+              tooNew={tooNew}
+              lastChangeDays={lastChangeDays}
+              err={factsErr}
             />
+
+            {format === "long" && rankCard}
 
             {research && (
               <>
@@ -422,6 +500,7 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
                 </section>
               </>
             )}
+            {format === "short" && rankCard}
           </div>
 
           <div className="col">
@@ -521,7 +600,7 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
               </div>
               {format === "short" && !hashtags.includes("#shorts") && (
                 <div className="row">
-                  <span className="bad small">Shorts need #shorts.</span>
+                  <span className="muted small">#shorts is optional. YouTube finds Shorts by length and shape.</span>
                   <button onClick={() => setHashtags(["#shorts", ...hashtags])}>Add #shorts</button>
                 </div>
               )}
@@ -555,6 +634,15 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
                 ))}
               </ul>
 
+              {lastChangeDays !== null && lastChangeDays < 14 && (
+                <p className="warn small">
+                  You changed this video {lastChangeDays === 0 ? "today" : `${lastChangeDays} days ago`}. Another change now resets the
+                  before/after test. Best: wait until {new Date(Date.parse(lastChangeAt!) + 14 * 86_400_000).toLocaleDateString()}.
+                </p>
+              )}
+              {stand?.doingWell && (
+                <p className="good small">This video already does well, so the AI keeps its title as the first choice.</p>
+              )}
               <div className="row">
                 <button className="primary" disabled={!changed || !!busy || titleLen > 100 || tc > 500 || descBytes > 5000} onClick={doApply}>
                   {busy === "apply" ? "Updating..." : "Apply to YouTube"}
@@ -568,6 +656,21 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
                 </button>
               </div>
               {msg && <div className="banner good-bg" style={{ marginTop: 12 }}>{msg}</div>}
+              {testNote && (
+                <div className="banner warn-bg" style={{ marginTop: 12 }}>
+                  This video has a <b>Test &amp; Compare</b> test running in YouTube Studio. YouTube does not allow title changes until the
+                  test ends (up to 2 weeks; YouTube then keeps the title with the most watch time). To use the new title now, stop the test
+                  in YouTube Studio, then click Apply again.{" "}
+                  <button onClick={() => void api.openExternal(`https://studio.youtube.com/video/${videoId}/edit`)}>
+                    Open in YouTube Studio
+                  </button>
+                </div>
+              )}
+              {err && errAtApply && (
+                <div className="banner error" style={{ marginTop: 12 }}>
+                  {applyErrText(err)}
+                </div>
+              )}
             </section>
           </div>
         </div>
@@ -575,6 +678,85 @@ export function Optimize({ videoId, hasAi, onBack }: Props) {
     </div>
   );
 }
+
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+const perDayText = (x: number) => (x >= 10 ? Math.round(x).toString() : x.toFixed(1));
+const change = (before: number, after: number) => (before > 0 ? after / before - 1 : null);
+const changeText = (x: number | null) => (x === null ? "-" : `${x >= 0 ? "+" : ""}${Math.round(x * 100)}%`);
+
+/** How people find this video, how it does against the channel, and did the last change help. */
+function InsightCard({
+  traf,
+  stand,
+  result,
+  readyOn,
+  tooNew,
+  lastChangeDays,
+  err,
+}: {
+  traf: Traffic | null;
+  stand: Standing | null;
+  result: ChangeResult | null;
+  readyOn: string;
+  tooNew: boolean;
+  lastChangeDays: number | null;
+  err: string;
+}) {
+  const v = result ? change(result.beforePerDay, result.afterPerDay) : null;
+  const c = result ? change(result.channelBeforePerDay, result.channelAfterPerDay) : null;
+  // Under about 5 views per day, the numbers are mostly luck: no green or red.
+  const enough = result ? result.beforePerDay + result.afterPerDay >= 5 : false;
+  return (
+    <section className="card">
+      <h2>How this video is doing</h2>
+      {traf && traf.total > 0 ? (
+        <>
+          <div className="lbl">Where its views come from (last {traf.days} days, {fmt(traf.total)} views)</div>
+          <ul className="muted small">
+            {traf.rows.slice(0, 5).map((r) => (
+              <li key={r.source}>
+                {r.label}: <b>{pct(r.share)}</b>
+              </li>
+            ))}
+          </ul>
+          {traf.searchShare < 0.2 && (
+            <p className="muted small">Few views come from search, so the AI puts a strong hook in the title before keywords.</p>
+          )}
+        </>
+      ) : (
+        <p className="muted small">{traf ? "No views in the last 90 days yet." : err ? "" : "Loading where views come from..."}</p>
+      )}
+      {stand && stand.channelMedianPerDay > 0 && (
+        <p className="small">
+          {perDayText(stand.perDay)} views per day. Your usual video: {perDayText(stand.channelMedianPerDay)} per day.{" "}
+          {stand.doingWell && <b className="good">Doing well: the AI keeps its title.</b>}
+        </p>
+      )}
+      {result && (
+        <p className="small">
+          <b>Last change:</b> views per day {perDayText(result.beforePerDay)} → {perDayText(result.afterPerDay)} (
+          <span className={!enough ? "" : v !== null && c !== null && v > c ? "good" : "bad"}>{changeText(v)}</span>). Whole channel in the
+          same days: {changeText(c)}.{!enough && " Too few views to judge."}
+        </p>
+      )}
+      {!result && lastChangeDays !== null && (
+        <p className="muted small">
+          Changed {lastChangeDays === 0 ? "today" : `${lastChangeDays} days ago`}.{" "}
+          {tooNew
+            ? "It was under 4 weeks old at the change, so launch views make a fair before/after test impossible."
+            : readyOn
+              ? `Before/after result on ${new Date(readyOn).toLocaleDateString()}.`
+              : "Before/after result is not ready yet."}
+        </p>
+      )}
+      {err && <p className="bad small">Could not load YouTube Analytics: {err}</p>}
+      <p className="muted small">From YouTube Analytics (no API units). Numbers come 2-3 days late.</p>
+    </section>
+  );
+}
+
+/** Error text under the Apply button. */
+const applyErrText = (e: string) => `Not updated. Error: ${e}`;
 
 function mmss(sec: number) {
   const h = Math.floor(sec / 3600);
@@ -587,7 +769,17 @@ const rankText = (rank: number | null, of: number, failed?: boolean) =>
   failed ? "error" : rank !== null ? `#${rank}` : `not in top ${of}`;
 
 /** Where this video shows in YouTube search for each phrase: now, and at the first check. */
-function RankCard({ ranks, state, onCheck }: { ranks: RankSnapshot[]; state: "" | "checking" | "error"; onCheck: () => void }) {
+function RankCard({
+  ranks,
+  state,
+  short,
+  onCheck,
+}: {
+  ranks: RankSnapshot[];
+  state: "" | "checking" | "error";
+  short: boolean;
+  onCheck: () => void;
+}) {
   const last = ranks[0];
   return (
     <section className="card">
@@ -597,6 +789,7 @@ function RankCard({ ranks, state, onCheck }: { ranks: RankSnapshot[]; state: "" 
           {state === "checking" ? "Checking..." : "Check now"}
         </button>
       </div>
+      {short && <p className="muted small">This is a Short. Shorts get most views from the Shorts feed, so search rank matters less.</p>}
       {state === "error" && <p className="bad small">Could not read the YouTube search page. Try again later.</p>}
       {!last && state !== "checking" && <p className="muted small">No check yet.</p>}
       {!last && state === "checking" && <p className="muted small">Checking each phrase on YouTube search...</p>}
