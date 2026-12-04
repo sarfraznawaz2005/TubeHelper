@@ -2,6 +2,22 @@ import { useEffect, useState } from "react";
 import type { ChannelInfo, OptimizedInfo, VideoItem } from "../shared/types";
 import { api, errText, fmt } from "./api";
 
+type SortKey = "new" | "old" | "views" | "fewViews" | "notDone" | "done";
+
+const SORTS: { key: SortKey; label: string }[] = [
+  { key: "new", label: "Newest first" },
+  { key: "old", label: "Oldest first" },
+  { key: "views", label: "Most views" },
+  { key: "fewViews", label: "Fewest views" },
+  { key: "notDone", label: "Not optimized first" },
+  { key: "done", label: "Recently optimized first" },
+];
+
+// The last sort. Lives in memory only, so it resets to "newest first" when the app restarts.
+let savedSort: SortKey = "new";
+
+const time = (iso?: string) => (iso ? Date.parse(iso) : 0);
+
 export function Videos({ onOpen }: { onOpen: (id: string) => void }) {
   const [channel, setChannel] = useState<ChannelInfo | null>(null);
   const [items, setItems] = useState<VideoItem[]>([]);
@@ -10,7 +26,14 @@ export function Videos({ onOpen }: { onOpen: (id: string) => void }) {
   const [err, setErr] = useState("");
   const [filter, setFilter] = useState("");
   const [done, setDone] = useState<Record<string, OptimizedInfo>>({});
+  // Kept while the app runs (also when you open a video and come back). "Newest first" after a restart.
+  const [sort, setSortState] = useState<SortKey>(() => savedSort);
+  const setSort = (k: SortKey) => {
+    savedSort = k;
+    setSortState(k);
+  };
 
+  /** Loads one page. Returns the token of the next page. */
   const more = async (token?: string) => {
     setLoading(true);
     setErr("");
@@ -18,8 +41,10 @@ export function Videos({ onOpen }: { onOpen: (id: string) => void }) {
       const r = await api.listVideos(token);
       setItems((old) => (token ? [...old, ...r.items] : r.items));
       setNext(r.nextPageToken);
+      return r.nextPageToken;
     } catch (e) {
       setErr(errText(e));
+      return undefined;
     } finally {
       setLoading(false);
     }
@@ -28,10 +53,57 @@ export function Videos({ onOpen }: { onOpen: (id: string) => void }) {
   useEffect(() => {
     api.getChannel().then(setChannel, (e) => setErr(errText(e)));
     api.optimized().then(setDone, () => undefined);
-    void more();
+    // With a saved sort other than "newest first", load all videos so the sort covers all of them.
+    void more().then((token) => {
+      if (savedSort !== "new" && token) void loadAll(token);
+    });
   }, []);
 
-  const shown = items.filter((v) => v.title.toLowerCase().includes(filter.toLowerCase()));
+  /** Loads all pages that are not loaded yet, so a sort covers every video, not only the first pages. */
+  const loadAll = async (from = next) => {
+    let token = from;
+    setLoading(true);
+    setErr("");
+    try {
+      // Safety cap: 50 pages (about 1,200 videos). Each page costs about 2 YouTube units.
+      for (let n = 0; token && n < 50; n++) {
+        const r = await api.listVideos(token);
+        setItems((old) => [...old, ...r.items]);
+        token = r.nextPageToken;
+        setNext(token);
+      }
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const changeSort = (k: SortKey) => {
+    setSort(k);
+    if (k !== "new" && next) void loadAll();
+  };
+
+  const optimizedAt = (id: string) => time(done[id]?.text ?? done[id]?.thumb);
+  const shown = items
+    .filter((v) => v.title.toLowerCase().includes(filter.toLowerCase()))
+    .sort((a, b) => {
+      switch (sort) {
+        case "old":
+          return time(a.publishedAt) - time(b.publishedAt);
+        case "views":
+          return b.views - a.views;
+        case "fewViews":
+          return a.views - b.views;
+        case "notDone":
+          // Not optimized first; inside each group, newest first.
+          return Number(Boolean(done[a.id])) - Number(Boolean(done[b.id])) || time(b.publishedAt) - time(a.publishedAt);
+        case "done":
+          return optimizedAt(b.id) - optimizedAt(a.id) || time(b.publishedAt) - time(a.publishedAt);
+        default:
+          return time(b.publishedAt) - time(a.publishedAt);
+      }
+    });
 
   return (
     <div className="page">
@@ -48,6 +120,13 @@ export function Videos({ onOpen }: { onOpen: (id: string) => void }) {
           </>
         )}
         <div className="spacer" />
+        <select value={sort} onChange={(e) => changeSort(e.target.value as SortKey)} title="Sort videos">
+          {SORTS.map((o) => (
+            <option key={o.key} value={o.key}>
+              {o.label}
+            </option>
+          ))}
+        </select>
         <input className="search" placeholder="Filter loaded videos..." value={filter} onChange={(e) => setFilter(e.target.value)} />
       </div>
       {err && <div className="banner error">{err}</div>}

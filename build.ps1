@@ -1,4 +1,5 @@
-# Builds the production Windows app: one portable .exe in the "release" folder (no installer)
+# Builds the production Windows app, unpacked (no single-file exe, no installer).
+# Run it from: release\win-unpacked\TubeHelper.exe
 # Usage:  .\build.ps1            (or double-click build.bat)
 #         .\build.ps1 -Clean     (delete old build output first)
 param([switch]$Clean)
@@ -39,10 +40,10 @@ Run "npm" @("run", "typecheck")
 Step "Build app code"
 Run "npm" @("run", "build")
 
-Step "Package portable exe"
-Run "npx" @("electron-builder", "--win", "--publish", "never")
+Step "Package unpacked app"
+Run "npx" @("electron-builder", "--win", "--dir", "--publish", "never")
 
 Step "Done"
-Get-ChildItem "release" -Filter "TubeHelper-*.exe" | ForEach-Object {
-  Write-Host ("  {0}  ({1:N1} MB)" -f $_.FullName, ($_.Length / 1MB)) -ForegroundColor Green
-}
+$exe = Get-ChildItem "release\win-unpacked" -Filter "*.exe" | Select-Object -First 1
+if (-not $exe) { throw "No exe found in release\win-unpacked." }
+Write-Host ("  Run: {0}" -f $exe.FullName) -ForegroundColor Green
